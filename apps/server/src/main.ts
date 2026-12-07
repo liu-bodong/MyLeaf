@@ -50,6 +50,9 @@ const compiler =
         fallback: latexmk,
       })
     : latexmk;
+// Build InstanTeX's LaTeX format (several seconds, once per data directory)
+// before serving, rather than in the first compile.
+if (compiler instanceof InstantexCompileBackend) await compiler.prepare();
 const compilerStatus =
   instantex.kind === 'enabled'
     ? { level: 'info' as const, message: `Compiling with InstanTeX (${instantex.command})` }

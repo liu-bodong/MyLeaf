@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { CompileBackend, CompileRequest } from '@myleaf/compile';
@@ -32,19 +32,16 @@ const INSTANTEX_CACHE = join(tmpdir(), 'myleaf-test-instantex-cache');
 /** Builds InstanTeX's LaTeX format (about 5 s, once per cache) before the tests time compiles. */
 async function warmInstantex(): Promise<void> {
   if (!hasInstantex) return;
-  const dir = await mkdtemp(join(tmpdir(), 'myleaf-instantex-warm-'));
+  const workRoot = await mkdtemp(join(tmpdir(), 'myleaf-instantex-warm-'));
   try {
-    await writeFile(
-      join(dir, 'warm.tex'),
-      '\\documentclass{article}\\begin{document}x\\end{document}\n',
-    );
-    execFileSync(instantex, ['--latex', '--quiet', 'warm.tex'], {
-      cwd: dir,
-      stdio: 'ignore',
-      env: { ...process.env, INSTANTEX_CACHE },
-    });
+    await new InstantexCompileBackend({
+      workRoot,
+      command: instantex,
+      fallback: new TexLiveCompileBackend({ workRoot }),
+      cacheDir: INSTANTEX_CACHE,
+    }).prepare();
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(workRoot, { recursive: true, force: true });
   }
 }
 

@@ -111,6 +111,7 @@ export class InstantexCompileBackend implements CompileBackend {
   readonly #bibtex: string;
   readonly #biber: string;
   readonly #queues = new SerialQueues<ProjectId>();
+  #ready: Promise<void> = Promise.resolve();
 
   constructor(options: InstantexCompileBackendOptions) {
     this.#workRoot = resolve(options.workRoot);
@@ -122,8 +123,33 @@ export class InstantexCompileBackend implements CompileBackend {
     this.#biber = options.biberCommand ?? 'biber';
   }
 
+  /**
+   * Builds InstanTeX's LaTeX format, which takes several seconds, ahead of
+   * the first compile; compiles wait for it. Never rejects: a failure shows
+   * up again, with its log, in the first compile.
+   */
+  prepare(): Promise<void> {
+    this.#ready = (async () => {
+      const dir = join(this.#cacheDir, 'prepare');
+      try {
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          join(dir, 'prepare.tex'),
+          '\\documentclass{article}\\begin{document}x\\end{document}\n',
+        );
+        await this.#run(this.#command, ['--latex', '--quiet', 'prepare.tex'], dir);
+      } catch {
+        // Reported by the first compile.
+      } finally {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    })();
+    return this.#ready;
+  }
+
   compile(request: CompileRequest): Promise<CompileResult> {
     return this.#queues.run(request.projectId, async () => {
+      await this.#ready;
       const started = performance.now();
       const attempt: Attempt =
         request.engine === 'pdflatex'
