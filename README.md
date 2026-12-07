@@ -26,15 +26,10 @@ Licensed under [AGPL-3.0](LICENSE). Design decisions: [docs/adr](docs/adr/README
 
 ## Development
 
-Requirements:
-
-- Node.js 22 (see `.nvmrc`) and corepack (bundled with Node.js).
-- TeX Live with `latexmk`, `bibtex` and `synctex` on `PATH`, for compiling.
-- A Rust toolchain (`cargo`), to build InstanTeX: `vendor/instantex/build.sh`.
+Install TeX Live, Node.js 22 and Rust, and build InstanTeX, as in
+[docs/setup.md](docs/setup.md) (Linux and macOS). Then:
 
 ```bash
-corepack enable
-pnpm install
 pnpm dev          # server on 127.0.0.1:3000, web app on http://localhost:5173,
                   # with the sample project "ICML 2027 example" (samples/icml2027)
 pnpm check        # format, lint, typecheck, test, build (as CI)
@@ -52,14 +47,8 @@ Server configuration (environment variables):
 | `MYLEAF_INSTANTEX`      | (unset)     | InstanTeX binary; default `vendor/instantex/build/bin/instantex`; `off` compiles with latexmk only |
 | `MYLEAF_SAMPLE_PROJECT` | (unset)     | Folder to create the sample project from if missing (`pnpm dev` sets it)                           |
 
-InstanTeX compiles (ADR 0017). Build it once with
-
-```bash
-vendor/instantex/build.sh
-```
-
-The server uses `vendor/instantex/build/bin/instantex`, or the binary
-`MYLEAF_INSTANTEX` names. Documents InstanTeX cannot compile yet (such as
+InstanTeX compiles (ADR 0017). The server uses
+`vendor/instantex/build/bin/instantex`, or the binary `MYLEAF_INSTANTEX` names. Documents InstanTeX cannot compile yet (such as
 interlaced PNG figures) compile with `latexmk` instead, and the
 compile summary says why. Without InstanTeX, everything compiles with
 `latexmk`, and the server says so in its startup log.
