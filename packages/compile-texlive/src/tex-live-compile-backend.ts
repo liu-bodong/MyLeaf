@@ -1,4 +1,4 @@
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseTexLog } from '@myleaf/compile';
 import type {
@@ -14,7 +14,8 @@ import type { ProjectId } from '@myleaf/doc-model';
 import type { AuxReferences } from '@myleaf/latex-syntax';
 import { runProcess } from './run-process.js';
 import type { ProcessResult } from './run-process.js';
-import { parseSynctexRecords } from './synctex-output.js';
+import { synctexForward, synctexInverse } from './synctex.js';
+import type { SynctexTarget } from './synctex.js';
 import {
   SerialQueues,
   jobNameOf,
@@ -93,59 +94,13 @@ export class TexLiveCompileBackend implements CompileBackend {
   }
 
   async forwardSearch(projectId: ProjectId, location: SourceLocation): Promise<readonly PdfRect[]> {
-    const pdf = await this.#pdfPath(projectId);
-    if (pdf === null) {
-      return [];
-    }
-    const input = join(this.#srcDir(projectId), ...location.file.split('/'));
-    const result = await this.#runSynctex(projectId, [
-      'view',
-      '-i',
-      `${location.line}:${location.column ?? 0}:${input}`,
-      '-o',
-      pdf,
-    ]);
-    return parseSynctexRecords(result, 'Page').flatMap((record) => {
-      const value = (key: string) => Number(record.get(key));
-      const [page, h, v, width, height] = [
-        value('Page'),
-        value('h'),
-        value('v'),
-        value('W'),
-        value('H'),
-      ];
-      if (![page, h, v, width, height].every(Number.isFinite)) {
-        return [];
-      }
-      // `v` is the baseline; the box extends `H` above it.
-      return [{ page, x: h, y: v - height, width, height }];
-    });
+    const target = await this.#synctexTarget(projectId);
+    return target === null ? [] : synctexForward(target, location);
   }
 
   async inverseSearch(projectId: ProjectId, point: PdfPoint): Promise<SourceLocation | null> {
-    const pdf = await this.#pdfPath(projectId);
-    if (pdf === null) {
-      return null;
-    }
-    const result = await this.#runSynctex(projectId, [
-      'edit',
-      '-o',
-      `${point.page}:${point.x}:${point.y}:${pdf}`,
-    ]);
-    const record = parseSynctexRecords(result, 'Output')[0];
-    // SyncTeX records the directory TeX ran in with symlinks resolved
-    // (e.g. /private/var/... for /var/... on macOS), or as is (Windows, with
-    // 8.3 short names and junctions): compare both with links resolved.
-    const srcDir = await realpath(this.#srcDir(projectId));
-    const input = record?.get('Input') ?? '';
-    const inputPath = input === '' ? '' : await realpath(resolve(srcDir, input)).catch(() => input);
-    const file = toProjectPath(srcDir, inputPath);
-    const line = Number(record?.get('Line'));
-    const column = Number(record?.get('Column'));
-    if (file === null || !Number.isInteger(line) || line < 1) {
-      return null;
-    }
-    return { file, line, column: Number.isInteger(column) && column >= 1 ? column : null };
+    const target = await this.#synctexTarget(projectId);
+    return target === null ? null : synctexInverse(target, point);
   }
 
   discard(projectId: ProjectId): Promise<void> {
@@ -199,22 +154,16 @@ export class TexLiveCompileBackend implements CompileBackend {
     );
   }
 
-  async #runSynctex(projectId: ProjectId, args: readonly string[]): Promise<string> {
-    const result = await runProcess(this.#synctex, args, {
-      cwd: this.#outDir(projectId),
-      env: process.env,
-      timeoutMs: 10_000,
-    });
-    return result.stdout;
-  }
-
-  async #pdfPath(projectId: ProjectId): Promise<string | null> {
+  async #synctexTarget(projectId: ProjectId): Promise<SynctexTarget | null> {
     const state = await this.#readState(projectId);
     if (state === null) {
       return null;
     }
     const pdf = join(this.#outDir(projectId), `${state.jobName}.pdf`);
-    return (await readOptional(pdf)) === null ? null : pdf;
+    if ((await readOptional(pdf)) === null) {
+      return null;
+    }
+    return { command: this.#synctex, pdf, srcDir: this.#srcDir(projectId) };
   }
 
   async #readState(projectId: ProjectId): Promise<BuildState | null> {

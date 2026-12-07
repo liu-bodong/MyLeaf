@@ -59,8 +59,8 @@ vendor/instantex/build.sh
 ```
 
 The server uses `vendor/instantex/build/bin/instantex`, or the binary
-`MYLEAF_INSTANTEX` names. Documents InstanTeX cannot compile yet (PDF images,
-Times and other virtual fonts) compile with `latexmk` instead, and the
+`MYLEAF_INSTANTEX` names. Documents InstanTeX cannot compile yet (such as
+interlaced PNG figures) compile with `latexmk` instead, and the
 compile summary says why. Without InstanTeX, everything compiles with
 `latexmk`, and the server says so in its startup log.
 
@@ -117,5 +117,5 @@ Layering rules: [ADR 0009](docs/adr/0009-module-boundaries.md).
 | 5     | Visual modes, instant in-editor rendering (L2): visual mode in progress (ADR 0016: headings, text styles, comments, preamble, math, lists, reference chips with numbers from the last compile, figures done; PDF figures next) |
 | 6     | Tables, navigation, configuration                                                                                                                                                                                              |
 | —     | Configurable from the UI: engine choice, compile settings, resource limits (now environment variables)                                                                                                                         |
-| —     | Fast compiles with InstanTeX, latexmk as the fallback: done (ADR 0017). Next in InstanTeX: PDF images, virtual and re-encoded fonts, SyncTeX                                                                                   |
+| —     | Fast compiles with InstanTeX, latexmk as the fallback: done (ADR 0017), with PDF figures, PostScript fonts and SyncTeX                                                                                                         |
 | —     | Desktop app                                                                                                                                                                                                                    |

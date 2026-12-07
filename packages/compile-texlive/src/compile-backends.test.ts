@@ -45,6 +45,14 @@ async function warmInstantex(): Promise<void> {
   }
 }
 
+/** A 20×20 interlaced PNG, which InstanTeX cannot include yet. */
+const INTERLACED_PNG = new Uint8Array(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAABQAAAAUAQMAAAHAQL/YAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAGUExURf8AAP///0EdNBEAAAABYktHRAH/Ai3eAAAAB3RJTUUH6gwHAzcp89/B/QAAAAxJREFUCNdjYKArAAAAbwABXxxlfwAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+);
+
 const encoder = new TextEncoder();
 const file = (path: string, content: string) => ({
   path: parseProjectPath(path),
@@ -295,19 +303,15 @@ describe.skipIf(!hasTexLive || !hasInstantex)('InstantexCompileBackend fallback'
     await rm(workRoot, { recursive: true, force: true });
   });
 
-  it("maps InstanTeX's PDF to the source with pdfLaTeX's SyncTeX, made on demand", async () => {
+  it("maps InstanTeX's PDF to the source with its own SyncTeX data", async () => {
     const req = request([file('main.tex', MAIN), file('chapters/one.tex', CHAPTER)]);
     expect(await backend.compile(req)).toMatchObject({ status: 'success', compiler: 'instantex' });
-    const synctexFile = join(workRoot, req.projectId, 'out', 'main.synctex.gz');
-    await expect(stat(synctexFile)).rejects.toThrow();
     const rects = await backend.forwardSearch(req.projectId, {
       file: parseProjectPath('chapters/one.tex'),
       line: 1,
       column: null,
     });
     expect(rects).toEqual([expect.objectContaining({ page: 1 })]);
-    // Made once per compile.
-    const made = (await stat(synctexFile)).mtimeMs;
     const [rect] = rects;
     expect(
       await backend.inverseSearch(req.projectId, {
@@ -316,36 +320,53 @@ describe.skipIf(!hasTexLive || !hasInstantex)('InstantexCompileBackend fallback'
         y: rect!.y + rect!.height / 2,
       }),
     ).toMatchObject({ file: 'chapters/one.tex', line: 1 });
-    expect((await stat(synctexFile)).mtimeMs).toBe(made);
-    // The PDF is still InstanTeX's.
-    expect(await backend.readPdf(req.projectId)).toEqual(
-      new Uint8Array(await readFile(join(workRoot, req.projectId, 'instantex', 'main.pdf'))),
+    // No pdfLaTeX run for it.
+    await expect(stat(join(workRoot, req.projectId, 'out'))).rejects.toThrow();
+  });
+
+  it('compiles PDF figures and Times fonts itself', async () => {
+    const pdfImage = new TextEncoder().encode(
+      '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n',
     );
+    const result = await backend.compile(
+      request([
+        file(
+          'main.tex',
+          String.raw`\documentclass{article}
+\usepackage{graphicx,mathptmx}
+\begin{document}
+Times: \includegraphics{plot.pdf}
+\end{document}
+`,
+        ),
+        { path: parseProjectPath('plot.pdf'), content: pdfImage },
+      ]),
+    );
+    expect(result).toMatchObject({ status: 'success', compiler: 'instantex', hasPdf: true });
   });
 
   it('compiles with latexmk what InstanTeX does not support, until it can again', async () => {
-    // A PDF image: InstanTeX cannot include PDFs yet.
     const figure = (name: string) => String.raw`\documentclass{article}
 \usepackage{graphicx}
 \begin{document}
 Figure: \includegraphics{${name}}
 \end{document}
 `;
-    const projectId = ProjectId('fallback-pdf-image');
-    const pdfImage = new TextEncoder().encode(
-      '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n',
-    );
-    const withPdf = await backend.compile(
+    const projectId = ProjectId('fallback-interlaced-png');
+    const withInterlaced = await backend.compile(
       request(
         [
-          file('main.tex', figure('plot.pdf')),
-          { path: parseProjectPath('plot.pdf'), content: pdfImage },
+          file('main.tex', figure('plot.png')),
+          { path: parseProjectPath('plot.png'), content: INTERLACED_PNG },
         ],
         { projectId },
       ),
     );
-    expect(withPdf).toMatchObject({ hasPdf: true, compiler: 'latexmk' });
-    expect(withPdf.fallbackReason).toMatch(/PDF inclusion is not supported yet/);
+    expect(withInterlaced).toMatchObject({
+      hasPdf: true,
+      compiler: 'latexmk',
+      fallbackReason: 'InstanTeX: interlaced PNG images are not supported yet',
+    });
     expect(
       await backend.forwardSearch(projectId, {
         file: parseProjectPath('main.tex'),
@@ -354,7 +375,7 @@ Figure: \includegraphics{${name}}
       }),
     ).not.toEqual([]);
 
-    // A PNG instead: InstanTeX compiles it again.
+    // A plain PNG instead: InstanTeX compiles it again.
     const withPng = await backend.compile(
       request(
         [
@@ -366,23 +387,13 @@ Figure: \includegraphics{${name}}
     );
     expect(withPng).toMatchObject({ hasPdf: true, compiler: 'instantex', fallbackReason: null });
     expect(await pdfText(projectId)).toMatch(/\/Subtype\s*\/Image/);
-  });
-
-  it('compiles with latexmk documents whose fonts InstanTeX cannot embed yet', async () => {
-    // Times comes as virtual fonts, which InstanTeX would leave out of the PDF.
-    const result = await backend.compile(
-      request([
-        file(
-          'main.tex',
-          '\\documentclass{article}\n\\usepackage{mathptmx}\n\\begin{document}\nTimes.\n\\end{document}\n',
-        ),
-      ]),
-    );
-    expect(result).toMatchObject({
-      hasPdf: true,
-      compiler: 'latexmk',
-      fallbackReason: 'InstanTeX: virtual fonts are not supported yet',
-    });
+    expect(
+      await backend.forwardSearch(projectId, {
+        file: parseProjectPath('main.tex'),
+        line: 4,
+        column: null,
+      }),
+    ).not.toEqual([]);
   });
 
   it('reports errors in the document without falling back', async () => {
