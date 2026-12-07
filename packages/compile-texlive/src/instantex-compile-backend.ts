@@ -46,6 +46,7 @@ export interface InstantexCompileBackendOptions {
   readonly bibtexCommand?: string;
   readonly biberCommand?: string;
   readonly synctexCommand?: string;
+  readonly kpsewhichCommand?: string;
 }
 
 /** Most InstanTeX runs per compile: the first, one after the bibliography, and reruns. */
@@ -113,6 +114,7 @@ export class InstantexCompileBackend implements CompileBackend {
   readonly #bibtex: string;
   readonly #biber: string;
   readonly #synctex: string;
+  readonly #kpsewhich: string;
   readonly #queues = new SerialQueues<ProjectId>();
   #ready: Promise<void> = Promise.resolve();
 
@@ -125,6 +127,7 @@ export class InstantexCompileBackend implements CompileBackend {
     this.#bibtex = options.bibtexCommand ?? 'bibtex';
     this.#biber = options.biberCommand ?? 'biber';
     this.#synctex = options.synctexCommand ?? 'synctex';
+    this.#kpsewhich = options.kpsewhichCommand ?? 'kpsewhich';
   }
 
   /**
@@ -250,7 +253,7 @@ export class InstantexCompileBackend implements CompileBackend {
       }
       log = await this.#readText(join(dir, `${jobName}.log`));
       if (runs === MAX_RUNS || UNSUPPORTED.test(log)) break;
-      const inputs = await bibliographyInputs(dir, jobName, request.files);
+      const inputs = await this.#bibliographyInputs(dir, jobName, request.files);
       if (inputs !== null && inputs.key !== bibliography) {
         bibliography = inputs.key;
         await save('instantex');
@@ -295,6 +298,31 @@ export class InstantexCompileBackend implements CompileBackend {
         fallbackReason: null,
       },
     };
+  }
+
+  /**
+   * Which program makes the bibliography and a key of what it reads (see
+   * `bibliographyInputs`), or null when there is nothing for it to do. As
+   * latexmk does, BibTeX does not run when a `.bib` file it would read is
+   * missing but a `.bbl` is there: arXiv sources, for one, come with the
+   * `.bbl` and without the `.bib`, and BibTeX would empty the `.bbl`.
+   */
+  async #bibliographyInputs(
+    dir: string,
+    jobName: string,
+    files: readonly ProjectFile[],
+  ): Promise<{ tool: 'bibtex' | 'biber'; key: string } | null> {
+    const inputs = await bibliographyInputs(dir, jobName, files);
+    if (inputs?.tool !== 'bibtex' || inputs.databases.length === 0) return inputs;
+    if ((await readOptional(join(dir, `${jobName}.bbl`))) === null) return inputs;
+    for (const database of inputs.databases) {
+      const name = database.endsWith('.bib') ? database : `${database}.bib`;
+      const path = resolve(dir, name);
+      if (path.startsWith(dir + sep) && (await readOptional(path)) !== null) continue;
+      const found = await this.#run(this.#kpsewhich, [name], dir).catch(() => null);
+      if (found?.exitCode !== 0) return null;
+    }
+    return inputs;
   }
 
   #run(command: string, args: readonly string[], dir: string): Promise<ProcessResult> {
@@ -346,15 +374,17 @@ function inProject(diagnostic: Diagnostic): boolean {
  * Which program makes the bibliography and a key of what it reads: for
  * BibTeX, the citation lines of the `.aux` files; for Biber (biblatex), the
  * `.bcf` file; and the project's `.bib` files. Null without a bibliography.
+ * `databases`: the `.bib` files BibTeX reads, as `\bibdata` names them.
  */
 async function bibliographyInputs(
   dir: string,
   jobName: string,
   files: readonly ProjectFile[],
-): Promise<{ tool: 'bibtex' | 'biber'; key: string } | null> {
+): Promise<{ tool: 'bibtex' | 'biber'; key: string; databases: readonly string[] } | null> {
   const hash = createHash('sha256');
   const bcf = await readOptional(join(dir, `${jobName}.bcf`));
   let tool: 'bibtex' | 'biber';
+  const databases: string[] = [];
   if (bcf !== null) {
     tool = 'biber';
     hash.update(bcf);
@@ -372,6 +402,8 @@ async function bibliographyInputs(
     }
     for (const line of lines.join('\n').split('\n')) {
       if (/^\\(?:citation|bibdata|bibstyle)\{/.test(line)) hash.update(`${line}\n`);
+      const bibdata = /^\\bibdata\{([^}]*)\}/.exec(line);
+      if (bibdata !== null) databases.push(...bibdata[1]!.split(',').map((name) => name.trim()));
     }
   }
   for (const file of files) {
@@ -379,5 +411,5 @@ async function bibliographyInputs(
       hash.update(`${file.path}\n`).update(file.content);
     }
   }
-  return { tool, key: `${tool}:${hash.digest('hex')}` };
+  return { tool, key: `${tool}:${hash.digest('hex')}`, databases };
 }
