@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { CompileBackend, CompileRequest } from '@myleaf/compile';
@@ -26,6 +26,27 @@ const instantex =
   process.env.MYLEAF_INSTANTEX ??
   resolve(import.meta.dirname, '../../../vendor/instantex/build/bin/instantex');
 const hasInstantex = existsSync(instantex);
+/** Shared by test runs: InstanTeX builds its LaTeX format into it once. */
+const INSTANTEX_CACHE = join(tmpdir(), 'myleaf-test-instantex-cache');
+
+/** Builds InstanTeX's LaTeX format (about 5 s, once per cache) before the tests time compiles. */
+async function warmInstantex(): Promise<void> {
+  if (!hasInstantex) return;
+  const dir = await mkdtemp(join(tmpdir(), 'myleaf-instantex-warm-'));
+  try {
+    await writeFile(
+      join(dir, 'warm.tex'),
+      '\\documentclass{article}\\begin{document}x\\end{document}\n',
+    );
+    execFileSync(instantex, ['--latex', '--quiet', 'warm.tex'], {
+      cwd: dir,
+      stdio: 'ignore',
+      env: { ...process.env, INSTANTEX_CACHE },
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 
 const encoder = new TextEncoder();
 const file = (path: string, content: string) => ({
@@ -69,8 +90,7 @@ const SETUPS: readonly Setup[] = [
         command: instantex,
         fallback: latexmk(workRoot, timeoutMs),
         timeoutMs,
-        // Shared by test runs: InstanTeX builds its LaTeX format once (~5 s).
-        cacheDir: join(tmpdir(), 'myleaf-test-instantex-cache'),
+        cacheDir: INSTANTEX_CACHE,
       }),
     srcDir: (workRoot, projectId) => join(workRoot, projectId, 'instantex'),
   },
@@ -100,6 +120,7 @@ describe.each(SETUPS)('$name', ({ available, create, srcDir }) => {
   let tempDir: string;
 
   beforeAll(async () => {
+    await warmInstantex();
     tempDir = await mkdtemp(join(tmpdir(), 'myleaf-compile-'));
     // Reached through a symlink, like macOS's /var -> /private/var: SyncTeX
     // reports paths with symlinks resolved.
@@ -108,7 +129,7 @@ describe.each(SETUPS)('$name', ({ available, create, srcDir }) => {
     await symlink(join(tempDir, 'real'), join(tempDir, 'link'), 'junction');
     workRoot = join(tempDir, 'link');
     backend = create(workRoot, 20_000);
-  });
+  }, 120_000);
 
   afterAll(async () => {
     await rm(tempDir, { recursive: true, force: true });
@@ -262,15 +283,16 @@ describe.skipIf(!hasTexLive || !hasInstantex)('InstantexCompileBackend fallback'
     Buffer.from((await backend.readPdf(projectId)) ?? []).toString('latin1');
 
   beforeAll(async () => {
+    await warmInstantex();
     workRoot = await mkdtemp(join(tmpdir(), 'myleaf-fallback-'));
     backend = new InstantexCompileBackend({
       workRoot,
       command: instantex,
       fallback: new TexLiveCompileBackend({ workRoot, timeoutMs: 20_000 }),
       timeoutMs: 20_000,
-      cacheDir: join(tmpdir(), 'myleaf-test-instantex-cache'),
+      cacheDir: INSTANTEX_CACHE,
     });
-  });
+  }, 120_000);
 
   afterAll(async () => {
     await rm(workRoot, { recursive: true, force: true });
