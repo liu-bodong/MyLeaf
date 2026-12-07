@@ -7,7 +7,7 @@
 set -euo pipefail
 
 UPSTREAM=https://github.com/liu-bodong/instantex.git
-COMMIT=e022de8912c831de4e168bf7e2c059a371843129
+COMMIT=75b08b61ceb947d66ea26380852dff78f181753d
 
 here="$(cd "$(dirname "$0")" && pwd)"
 out="${1:-$here/build}"
