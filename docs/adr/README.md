@@ -24,5 +24,6 @@ Status values: `Proposed`, `Accepted`, `Superseded by NNNN`.
 | [0015](0015-comments-and-suggestions-integration.md)    | Comments and suggestions: storage, sync, API and editor  | Proposed           |
 | [0016](0016-visual-mode.md)                             | Visual mode: rendering in place over the source          | Accepted           |
 | [0017](0017-compile-with-instantex.md)                  | Compile with InstanTeX, with pdfLaTeX as the fallback    | Accepted           |
+| [0018](0018-live-preview-with-instantex-serve.md)       | Live preview with a running InstanTeX                    | Accepted           |
 
 Template: copy [0000-template.md](0000-template.md).

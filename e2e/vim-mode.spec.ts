@@ -1,11 +1,14 @@
 import { expect, test } from '@playwright/test';
 
+import { turnOffAutoCompile } from './auto-compile.js';
+
 test('vim key bindings turn on from the editor toolbar and persist', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('New project name').fill('Vim paper');
   await page.getByRole('button', { name: 'Create' }).click();
   const content = page.locator('.cm-content');
   await expect(content).toContainText('Start writing here.');
+  await turnOffAutoCompile(page);
 
   const toggle = page.getByRole('button', { name: 'Vim', exact: true });
   await expect(toggle).toHaveAttribute('aria-pressed', 'false');

@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { turnOffAutoCompile } from './auto-compile.js';
+
 const MAIN = String.raw`\documentclass{article}
 \usepackage{amsmath}
 \begin{document}
@@ -116,6 +118,7 @@ test('visual mode shows lists, reference chips and figures', async ({ page }) =>
   expect(put.ok()).toBe(true);
   await page.reload();
   await expect(page.locator('.cm-content')).toContainText('Start writing here.');
+  await turnOffAutoCompile(page);
 
   await page.locator('.cm-content').click();
   await page.keyboard.press('ControlOrMeta+A');

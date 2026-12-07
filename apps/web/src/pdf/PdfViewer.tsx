@@ -95,6 +95,8 @@ const PAGE_GAP = 12;
 const RENDER_MARGIN = '100% 0px';
 /** Wait after a zoom or resize before re-rendering, so a drag does not re-render every frame. */
 const RERENDER_DELAY_MS = 120;
+/** How long a replaced document stays loaded, for drawings of its pages still under way. */
+const RELEASE_DELAY_MS = 2000;
 /** Where the reading line sits, as a share of the visible height. */
 const READING_LINE = 1 / 3;
 
@@ -159,13 +161,14 @@ export function PdfViewer({
     };
   }, [url, scroller]);
 
-  // Release documents none of whose pages are shown any more.
+  // Release documents none of whose pages are shown any more, after the
+  // drawings they may still be in have ended.
   useEffect(() => {
     const used = new Set(pages.map((shown) => shown.pdf));
     for (const pdf of loaded.current) {
       if (!used.has(pdf)) {
         loaded.current.delete(pdf);
-        void pdf.loadingTask.destroy();
+        setTimeout(() => void pdf.loadingTask.destroy(), RELEASE_DELAY_MS);
       }
     }
   }, [pages]);
@@ -377,10 +380,21 @@ function PdfPage(props: PdfPageProps) {
     return () => observer.disconnect();
   }, [scroller]);
 
+  /** The drawing in progress, if any: what it draws, and how to stop it. */
+  const drawing = useRef<{ key: unknown; scale: number; cancel: () => void } | null>(null);
+  useEffect(() => () => drawing.current?.cancel(), []);
+
   useEffect(() => {
     if (!visible) return;
-    const same = rendered.current !== null && rendered.current.key === keyOf;
-    if (same && rendered.current?.scale === scale) return;
+    const shows = (target: { key: unknown; scale: number } | null) =>
+      target !== null && target.key === keyOf && target.scale === scale;
+    // A page that looks as drawn, or as being drawn, is left alone: a
+    // preview's page often reappears unchanged in the final PDF.
+    if (shows(drawing.current)) return;
+    drawing.current?.cancel();
+    drawing.current = null;
+    if (shows(rendered.current)) return;
+    const zoom = rendered.current?.key === keyOf;
     let task: RenderTask | null = null;
     let cancelled = false;
     const render = async () => {
@@ -402,18 +416,27 @@ function PdfPage(props: PdfPageProps) {
     // A new version renders at once; a zoom of the shown version waits for the zoom to settle.
     const timer = setTimeout(
       () =>
-        void render().catch((reason: unknown) => {
-          if (!(reason instanceof RenderingCancelledException) && !cancelled) {
-            console.error(`Could not render page ${pageNumber}`, reason);
-          }
-        }),
-      same ? RERENDER_DELAY_MS : 0,
+        void render()
+          .catch((reason: unknown) => {
+            if (!(reason instanceof RenderingCancelledException) && !cancelled) {
+              console.error(`Could not render page ${pageNumber}`, reason);
+            }
+          })
+          .finally(() => {
+            if (drawing.current === current) drawing.current = null;
+          }),
+      zoom ? RERENDER_DELAY_MS : 0,
     );
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      task?.cancel();
+    const current = {
+      key: keyOf,
+      scale,
+      cancel: () => {
+        cancelled = true;
+        clearTimeout(timer);
+        task?.cancel();
+      },
     };
+    drawing.current = current;
   }, [pdf, index, keyOf, pageNumber, scale, visible]);
 
   return (
