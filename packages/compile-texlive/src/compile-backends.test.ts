@@ -261,6 +261,25 @@ See \cref{sec:one}, \cref{sec:two} and \citet{knuth}.
     });
   });
 
+  it("uses a project's .bbl when its .bib file is missing, as arXiv sources come", async () => {
+    const main = String.raw`\documentclass{article}
+\usepackage{natbib}
+\begin{document}
+See \citet{knuth}.
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}
+`;
+    const bbl = String.raw`\begin{thebibliography}{1}
+\bibitem[Knuth(1984)]{knuth} Donald Knuth. \newblock \emph{The TeXbook}. 1984.
+\end{thebibliography}
+`;
+    const result = await backend.compile(request([file('main.tex', main), file('main.bbl', bbl)]));
+    expect(result.status).toBe('success');
+    // BibTeX, without refs.bib, would empty the bibliography.
+    expect(result.diagnostics.filter((d) => d.severity !== 'info')).toEqual([]);
+  });
+
   it('has no output before the first compile and after discard', async () => {
     const req = request([file('main.tex', MAIN), file('chapters/one.tex', CHAPTER)]);
     expect(await backend.readPdf(req.projectId)).toBeNull();
