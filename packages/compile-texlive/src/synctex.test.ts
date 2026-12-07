@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseSynctexRecords } from './synctex-output.js';
+import { parseSynctexRecords } from './synctex.js';
 
 describe('parseSynctexRecords', () => {
   it('splits repeated records and ignores text outside the result block', () => {

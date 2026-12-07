@@ -15,6 +15,8 @@ import type { ProjectId } from '@myleaf/doc-model';
 import type { AuxReferences } from '@myleaf/latex-syntax';
 import type { ProjectFile, ProjectPath } from '@myleaf/project';
 import { runProcess } from './run-process.js';
+import { synctexForward, synctexInverse } from './synctex.js';
+import type { SynctexTarget } from './synctex.js';
 import type { ProcessResult } from './run-process.js';
 import {
   SerialQueues,
@@ -43,6 +45,7 @@ export interface InstantexCompileBackendOptions {
   readonly timeoutMs?: number;
   readonly bibtexCommand?: string;
   readonly biberCommand?: string;
+  readonly synctexCommand?: string;
 }
 
 /** Most InstanTeX runs per compile: the first, one after the bibliography, and reruns. */
@@ -50,10 +53,12 @@ const MAX_RUNS = 5;
 /** LaTeX's and packages' requests for another run (cross references, outlines, natbib). */
 const RERUN = /Rerun to get|Please rerun LaTeX|\(rerunfilecheck\)\s+Rerun/;
 /**
- * InstanTeX's error or warning for a feature it does not have yet, e.g. PDF
- * images, or virtual fonts (which it leaves out of the PDF).
+ * InstanTeX's error for a feature it does not have yet (e.g. interlaced
+ * PNGs), or its warning that its PDF differs from pdfTeX's (a font it could
+ * not embed). The first group is the reason.
  */
-const UNSUPPORTED = /^(?:! |.*:\d+: |InstanTeX warning: ).*not supported yet.*$/m;
+const UNSUPPORTED =
+  /^(?:(?:! |.*:\d+: )(?:[^:\n]*: )?([^\n]*not supported yet)|InstanTeX warning: ([^\n]*?))\.?$/m;
 const STATE_FILE = 'instantex.json';
 
 interface BuildState {
@@ -65,8 +70,6 @@ interface BuildState {
   readonly files: readonly ProjectPath[];
   /** What the bibliography was last made from (`bibliographyInputs`), or null. */
   readonly bibliography: string | null;
-  /** `fallback` has compiled the same files, for its SyncTeX data. */
-  readonly synctex: boolean;
 }
 
 type Attempt =
@@ -86,21 +89,20 @@ type Attempt =
  * Documents it cannot compile go to `fallback` (TeX Live's latexmk), which
  * then serves the output until the next compile:
  * - an engine other than pdfLaTeX;
- * - InstanTeX reports a feature it does not support yet (PDF images);
+ * - InstanTeX reports a feature it does not support yet (e.g. interlaced PNGs);
  * - it stops without a PDF, or with errors none of which is in a project
  *   file (likely InstanTeX's fault rather than the document's);
  * - it crashes or cannot be started.
  * A document's own errors (in project files) are shown as InstanTeX reports
  * them.
  *
- * InstanTeX writes no SyncTeX data yet. The first `forwardSearch` or
- * `inverseSearch` after an InstanTeX compile has `fallback` compile the same
- * files and answers from its SyncTeX data: InstanTeX typesets as pdfTeX
- * does, so its pages have the same layout.
+ * InstanTeX writes SyncTeX data (`--synctex`) for source and PDF navigation.
  *
  * Hardening (not a sandbox; ADR 0010): documents may read and write only
- * inside the workspace and the TeX distribution (`openin_any`/`openout_any`),
- * and InstanTeX has no shell escape.
+ * inside the workspace and the TeX distribution (`openin_any`/`openout_any`).
+ * `\write18` runs as pdflatex runs it by default: only TeX Live's
+ * `shell_escape_commands` (e.g. `repstopdf` for `.eps` figures), without a
+ * shell.
  */
 export class InstantexCompileBackend implements CompileBackend {
   readonly #workRoot: string;
@@ -110,6 +112,7 @@ export class InstantexCompileBackend implements CompileBackend {
   readonly #timeoutMs: number;
   readonly #bibtex: string;
   readonly #biber: string;
+  readonly #synctex: string;
   readonly #queues = new SerialQueues<ProjectId>();
   #ready: Promise<void> = Promise.resolve();
 
@@ -121,6 +124,7 @@ export class InstantexCompileBackend implements CompileBackend {
     this.#timeoutMs = options.timeoutMs ?? 60_000;
     this.#bibtex = options.bibtexCommand ?? 'bibtex';
     this.#biber = options.biberCommand ?? 'biber';
+    this.#synctex = options.synctexCommand ?? 'synctex';
   }
 
   /**
@@ -179,13 +183,15 @@ export class InstantexCompileBackend implements CompileBackend {
   }
 
   async forwardSearch(projectId: ProjectId, location: SourceLocation): Promise<readonly PdfRect[]> {
-    await this.#prepareSynctex(projectId);
-    return this.#fallback.forwardSearch(projectId, location);
+    const target = await this.#synctexTarget(projectId);
+    if (target === 'fallback') return this.#fallback.forwardSearch(projectId, location);
+    return target === null ? [] : synctexForward(target, location);
   }
 
   async inverseSearch(projectId: ProjectId, point: PdfPoint): Promise<SourceLocation | null> {
-    await this.#prepareSynctex(projectId);
-    return this.#fallback.inverseSearch(projectId, point);
+    const target = await this.#synctexTarget(projectId);
+    if (target === 'fallback') return this.#fallback.inverseSearch(projectId, point);
+    return target === null ? null : synctexInverse(target, point);
   }
 
   discard(projectId: ProjectId): Promise<void> {
@@ -196,26 +202,15 @@ export class InstantexCompileBackend implements CompileBackend {
     });
   }
 
-  /** After an InstanTeX compile, has `fallback` compile the same files for SyncTeX. */
-  #prepareSynctex(projectId: ProjectId): Promise<void> {
-    return this.#queues.run(projectId, async () => {
-      const state = await this.#readState(projectId);
-      if (state?.compiler !== 'instantex' || state.synctex) return;
-      const dir = this.#dir(projectId);
-      const files = await Promise.all(
-        state.files.map(async (path) => ({
-          path,
-          content: (await readOptional(join(dir, ...path.split('/')))) ?? new Uint8Array(),
-        })),
-      );
-      await this.#fallback.compile({
-        projectId,
-        rootFile: state.rootFile,
-        engine: 'pdflatex',
-        files,
-      });
-      await this.#writeState(projectId, { ...state, synctex: true });
-    });
+  /** InstanTeX's SyncTeX data of the latest compile, if it made the PDF. */
+  async #synctexTarget(projectId: ProjectId): Promise<SynctexTarget | 'fallback' | null> {
+    const state = await this.#readState(projectId);
+    if (state === null) return null;
+    if (state.compiler !== 'instantex') return 'fallback';
+    const dir = this.#dir(projectId);
+    const pdf = join(dir, `${state.jobName}.pdf`);
+    if ((await readOptional(pdf)) === null) return null;
+    return { command: this.#synctex, pdf, srcDir: dir };
   }
 
   async #compile(request: CompileRequest, started: number): Promise<Attempt> {
@@ -232,7 +227,6 @@ export class InstantexCompileBackend implements CompileBackend {
         compiler,
         files: request.files.map((file) => file.path),
         bibliography,
-        synctex: false,
       });
     await save(previous?.compiler ?? 'fallback');
     // InstanTeX writes no PDF when no page was shipped out: never show the last one.
@@ -244,7 +238,7 @@ export class InstantexCompileBackend implements CompileBackend {
       try {
         run = await this.#run(
           this.#command,
-          ['--latex', '--quiet', '--file-line-error', rootFile],
+          ['--latex', '--quiet', '--file-line-error', '--synctex', rootFile],
           dir,
         );
       } catch (error) {
@@ -270,13 +264,10 @@ export class InstantexCompileBackend implements CompileBackend {
       if (!RERUN.test(log)) break;
     }
 
-    const unsupported = UNSUPPORTED.exec(log)?.[0];
-    if (unsupported !== undefined) {
-      return {
-        kind: 'fallback',
-        // e.g. `./paper.tex:12: pdfTeX error (ext1): PDF inclusion is not supported yet.`
-        reason: `InstanTeX: ${unsupported.replace(/^.*?([^:]*not supported yet).*$/, '$1').trim()}`,
-      };
+    const unsupported = UNSUPPORTED.exec(log);
+    if (unsupported !== null) {
+      // e.g. `./paper.tex:12: pdfTeX error (ext1): interlaced PNG images are not supported yet.`
+      return { kind: 'fallback', reason: `InstanTeX: ${unsupported[1] ?? unsupported[2]}` };
     }
     const diagnostics = parseTexLog(log, (raw) => toProjectPath(dir, raw));
     const errors = diagnostics.filter((d) => d.severity === 'error');

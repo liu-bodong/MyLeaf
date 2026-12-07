@@ -1,7 +1,7 @@
 # 0017. Compile with InstanTeX, with pdfLaTeX as the fallback
 
 - Status: Accepted
-- Date: 2026-12-07
+- Date: 2026-12-07 (updated the same day for InstanTeX's PDF figures, fonts and SyncTeX)
 - Supersedes: ADR 0011 (fast pdfLaTeX compiles), ADR 0012 and ADR 0014 (live preview)
 
 ## Context
@@ -25,30 +25,32 @@ compile only):
 | Heading edit |            1159 ms |    294 ms |
 
 At that speed, compiling after a short pause in typing does what live
-preview did, with the real PDF. But InstanTeX is young: it cannot include
-PDF images, virtual fonts (Times and most PostScript font packages) or
-re-encoded fonts yet, and it writes no SyncTeX data.
+preview did, with the real PDF. InstanTeX includes PNG, JPEG and PDF
+figures, converts `.eps` figures, embeds virtual and re-encoded fonts (Times
+and other PostScript font packages) and writes SyncTeX data. It is young, so
+some documents still need pdfLaTeX: interlaced PNGs, fonts it cannot embed,
+and its own bugs.
 
 ## Decision
 
 1. **InstanTeX compiles** (`InstantexCompileBackend`): one run per compile,
    BibTeX or Biber when the citations or `.bib` files change, and the reruns
-   LaTeX asks for. It runs with `--file-line-error`, unwrapped logs, and
-   documents may read and write only inside their workspace
-   (`openin_any`/`openout_any`, ADR 0010).
+   LaTeX asks for. It runs with `--file-line-error`, `--synctex` and
+   unwrapped logs. Documents may read and write only inside their workspace
+   (`openin_any`/`openout_any`, ADR 0010), and `\write18` runs as pdflatex
+   runs it by default: only TeX Live's `shell_escape_commands` (such as
+   `repstopdf` for `.eps` figures), without a shell.
 2. **latexmk compiles what InstanTeX cannot**, automatically
    (`TexLiveCompileBackend`): when InstanTeX reports a feature it does not
-   support yet, writes no PDF without an error, reports errors only outside
+   support yet or warns that its PDF differs from pdfTeX's (a font it could
+   not embed), writes no PDF without an error, reports errors only outside
    the project's files (likely its own shortcoming), crashes, or for
    XeLaTeX and LuaLaTeX. The compile result names the compiler and the
-   reason, and the compile summary shows it ("pdfLaTeX (InstanTeX: PDF
-   inclusion is not supported yet)"). Errors in the document itself are
+   reason, and the compile summary shows it ("pdfLaTeX (InstanTeX:
+   interlaced PNG images are not supported yet)"). Errors in the document itself are
    shown as InstanTeX reports them, without a second compile.
-3. **Source and PDF navigation** uses pdfLaTeX's SyncTeX until InstanTeX
-   writes its own: the first forward or inverse search after an InstanTeX
-   compile has latexmk compile the same files (about a second for a paper),
-   later ones are immediate. InstanTeX typesets as pdfTeX does, so the
-   positions match its PDF.
+3. **Source and PDF navigation** uses the SyncTeX data of whichever compiler
+   made the PDF, with the `synctex` tool.
 4. **Removed**: live preview (both engines, the Live switch, its settings and
    benchmarks), the precompiled preamble, single-pass compiles and converted
    images. Draft images stay: they are a project setting applied to the
@@ -63,12 +65,9 @@ re-encoded fonts yet, and it writes no SyncTeX data.
 - Documents InstanTeX handles compile in about 0.15–0.3 s, close to what live
   preview showed, with the same PDF the download gives.
 - Documents that fall back compile with plain latexmk, slower than before
-  this change (no precompiled preamble or single pass): about 0.9 s for a
-  heading edit on the bundled ICML sample, which falls back for its PDF
-  figure and Times fonts. PDF images and virtual fonts in InstanTeX are the
-  next steps that move most papers onto the fast path.
-- The first navigation after each InstanTeX compile waits for a pdfLaTeX
-  compile, until InstanTeX writes SyncTeX data.
+  this change (no precompiled preamble or single pass). The bundled ICML
+  sample, which fell back for its PDF figure and Times fonts, now compiles
+  with InstanTeX.
 - Two engines stay installed (InstanTeX and TeX Live); InstanTeX reads TeX
   Live's fonts and packages, so TeX Live is needed either way.
 - Data directories of earlier versions may hold `data/live/` and

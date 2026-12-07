@@ -37,8 +37,8 @@ export interface CompileResult {
   readonly compiler: Compiler;
   /**
    * Why InstanTeX's result was not used and latexmk compiled the document
-   * instead, as a phrase starting with "InstanTeX" (e.g. "InstanTeX: PDF
-   * inclusion is not supported yet"); null otherwise.
+   * instead, as a phrase starting with "InstanTeX" (e.g. "InstanTeX:
+   * interlaced PNG images are not supported yet"); null otherwise.
    */
   readonly fallbackReason: string | null;
 }
