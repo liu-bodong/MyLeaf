@@ -15,8 +15,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Three jobs run in parallel; the slowest (unit tests, mostly the pdfTeX live
-# preview suite) sets the wall time.
+# Three jobs run in parallel; the slowest sets the wall time.
 jobs:
   checks:
     name: Format, lint, types
@@ -36,9 +35,6 @@ jobs:
   unit:
     name: Unit tests
     runs-on: ubuntu-latest
-    env:
-      # Enables live-preview tests (ADR 0012); built by setup-tex.
-      MYLEAF_TEXPRESSO: ${{ github.workspace }}/vendor/texpresso/build/bin/texpresso
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -53,8 +49,6 @@ jobs:
   e2e:
     name: Build and browser tests
     runs-on: ubuntu-latest
-    env:
-      MYLEAF_TEXPRESSO: ${{ github.workspace }}/vendor/texpresso/build/bin/texpresso
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

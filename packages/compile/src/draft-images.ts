@@ -31,24 +31,23 @@ function beginDocumentIndex(text: string): number {
 
 /**
  * The root file with graphicx's draft mode turned on right after its first
- * `\begin{document}`, or the file unchanged without one.
- *
- * The code goes on the same line, after `\begin{document}`, so line numbers
- * (errors, SyncTeX) stay the same, the preamble stays the same (it keeps
- * matching the precompiled preamble, which `mylatexformat` dumps at
- * `\begin{document}`), and live preview's engine runs it before it pauses
- * at the next line. Passing `draft` on the command line instead does not
- * work with a precompiled preamble: `mylatexformat` skips the command line.
+ * `\begin{document}`, or the file unchanged without one. The code goes on
+ * the same line, so line numbers (errors, SyncTeX) stay the same, and the
+ * preamble stays the same, so InstanTeX keeps resuming from its snapshot.
  */
 export function withDraftImages(source: Uint8Array): Uint8Array {
-  // latin1 maps each byte to one character, so string indices are byte offsets.
-  const text = Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString('latin1');
+  // One character per byte, so string indices are byte offsets.
+  let text = '';
+  for (let i = 0; i < source.length; i += 8192) {
+    text += String.fromCharCode(...source.subarray(i, i + 8192));
+  }
   const index = beginDocumentIndex(text);
   if (index < 0) return source;
   const at = index + BEGIN_DOCUMENT.length;
-  return Buffer.concat([
-    source.subarray(0, at),
-    Buffer.from(DRAFT_IMAGES_CODE),
-    source.subarray(at),
-  ]);
+  const code = Uint8Array.from(DRAFT_IMAGES_CODE, (char) => char.charCodeAt(0));
+  const result = new Uint8Array(source.length + code.length);
+  result.set(source.subarray(0, at));
+  result.set(code, at);
+  result.set(source.subarray(at), at + code.length);
+  return result;
 }

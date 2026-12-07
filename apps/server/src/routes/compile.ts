@@ -8,12 +8,12 @@ import type {
   InverseSearchResponse,
   ReferencesResponse,
 } from '@myleaf/api';
+import { withDraftImages } from '@myleaf/compile';
 import type { CompileBackend } from '@myleaf/compile';
 import { ProjectId } from '@myleaf/doc-model';
 import { ProjectNotFoundError, parseProjectPath } from '@myleaf/project';
 import type { ProjectStore } from '@myleaf/project';
 import type { FastifyInstance } from 'fastify';
-import type { LiveSessionPool } from '../live/live-session-pool.js';
 
 interface IdParams {
   readonly id: string;
@@ -23,7 +23,6 @@ export function registerCompileRoutes(
   app: FastifyInstance,
   store: ProjectStore,
   compiler: CompileBackend,
-  livePreview: LiveSessionPool | null,
 ): void {
   app.post<{ Params: IdParams; Body: CompileRequestBody | undefined }>(
     '/api/projects/:id/compile',
@@ -33,7 +32,6 @@ export function registerCompileRoutes(
           type: ['object', 'null'],
           properties: {
             engine: { type: 'string', enum: [...TEX_ENGINES] },
-            singlePass: { type: 'boolean' },
           },
           additionalProperties: false,
         },
@@ -46,28 +44,23 @@ export function registerCompileRoutes(
         throw new ProjectNotFoundError(id);
       }
       const entries = await store.listFiles(id);
+      // Draft images: graphicx's draft mode, turned on in the root file.
+      const draft = project.settings.draftImages;
       const files = await Promise.all(
-        entries.map(async ({ path }) => ({ path, content: await store.readFile(id, path) })),
+        entries.map(async ({ path }) => {
+          const content = await store.readFile(id, path);
+          return {
+            path,
+            content: draft && path === project.rootFile ? withDraftImages(content) : content,
+          };
+        }),
       );
-      const result = await compiler.compile({
+      return compiler.compile({
         projectId: id,
         rootFile: project.rootFile,
         engine: request.body?.engine ?? 'pdflatex',
         files,
-        options: {
-          precompilePreamble: project.settings.precompilePreamble,
-          singlePass: request.body?.singlePass ?? false,
-          reuseImages: project.settings.reuseImages,
-          draftImages: project.settings.draftImages,
-        },
       });
-      // Live previews do not run BibTeX: give them the new bibliography.
-      const sessions = livePreview?.forProject(id) ?? [];
-      const bibliography = sessions.length > 0 ? await compiler.readBibliography(id) : null;
-      if (bibliography !== null) {
-        for (const handle of sessions) handle.session.updateFile(bibliography);
-      }
-      return result;
     },
   );
 

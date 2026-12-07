@@ -16,14 +16,7 @@ export interface Settings {
   readonly highlightActiveLine: boolean;
   /** Pause in typing before auto-compile starts, in milliseconds. */
   readonly autoCompileDelay: number;
-  /** Auto-compile runs one engine pass (faster) or until references settle. */
-  readonly autoCompilePasses: AutoCompilePasses;
-  /** Compile when live preview is turned off and the PDF is behind the edits. */
-  readonly compileOnLiveOff: boolean;
 }
-
-export type AutoCompilePasses = 'single' | 'full';
-export const AUTO_COMPILE_PASSES: readonly AutoCompilePasses[] = ['single', 'full'];
 
 export const THEMES: readonly ThemePreference[] = ['system', 'light', 'dark'];
 
@@ -59,9 +52,8 @@ export const DEFAULT_SETTINGS: Settings = {
   lineNumbers: true,
   lineWrapping: true,
   highlightActiveLine: true,
-  autoCompileDelay: 1000,
-  autoCompilePasses: 'single',
-  compileOnLiveOff: true,
+  // InstanTeX compiles a paper in about 0.15 s: a short pause keeps the PDF close behind.
+  autoCompileDelay: 500,
 };
 
 const STORAGE_KEY = 'myleaf.settings';
@@ -107,10 +99,6 @@ export function parseSettings(raw: string | null): Settings {
     autoCompileDelay: finiteNumber(saved.autoCompileDelay)
       ? clamp(Math.round(saved.autoCompileDelay), AUTO_COMPILE_DELAY_MIN, AUTO_COMPILE_DELAY_MAX)
       : d.autoCompileDelay,
-    autoCompilePasses:
-      AUTO_COMPILE_PASSES.find((passes) => passes === saved.autoCompilePasses) ??
-      d.autoCompilePasses,
-    compileOnLiveOff: bool(saved.compileOnLiveOff, d.compileOnLiveOff),
   };
 }
 

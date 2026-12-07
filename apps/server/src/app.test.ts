@@ -1,4 +1,5 @@
 import type { ProjectDto } from '@myleaf/api';
+import { DRAFT_IMAGES_CODE } from '@myleaf/compile';
 import { FakeCompileBackend, InMemoryProjectStore } from '@myleaf/testing';
 import type { FastifyInstance } from 'fastify';
 import { strToU8, zipSync } from 'fflate';
@@ -84,32 +85,20 @@ describe('server API', () => {
     });
 
     it('updates settings partially and validates them', async () => {
-      expect(project.settings).toEqual({
-        autoCompile: false,
-        precompilePreamble: true,
-        livePreview: false,
-        liveSnapshots: null,
-        reuseImages: true,
-        draftImages: false,
-      });
+      expect(project.settings).toEqual({ autoCompile: false, draftImages: false });
       const response = await app.inject({
         method: 'PATCH',
         url: `/api/projects/${project.id}`,
-        payload: { settings: { autoCompile: true, livePreview: true, liveSnapshots: 8 } },
+        payload: { settings: { autoCompile: true } },
       });
       expect(response.json<ProjectDto>().settings).toEqual({
         autoCompile: true,
-        precompilePreamble: true,
-        livePreview: true,
-        liveSnapshots: 8,
-        reuseImages: true,
         draftImages: false,
       });
       for (const settings of [
         { autoCompile: 'yes' },
         { unknown: true },
-        { liveSnapshots: -1 },
-        { liveSnapshots: 1.5 },
+        { precompilePreamble: false },
         { draftImages: 'yes' },
       ]) {
         const invalid = await app.inject({
@@ -256,38 +245,20 @@ describe('server API', () => {
       expect(request?.files.map((f) => f.path)).toEqual(['chapters/one.tex', 'main.tex']);
     });
 
-    it("passes the project's precompile setting to the compiler", async () => {
-      await app.inject({ method: 'POST', url: `/api/projects/${project.id}/compile` });
+    it('turns on draft images in the root file when the project asks for them', async () => {
+      const url = `/api/projects/${project.id}/compile`;
+      await app.inject({ method: 'POST', url });
       await app.inject({
         method: 'PATCH',
         url: `/api/projects/${project.id}`,
-        payload: { settings: { precompilePreamble: false } },
+        payload: { settings: { draftImages: true } },
       });
-      const second = await app.inject({
-        method: 'POST',
-        url: `/api/projects/${project.id}/compile`,
-      });
-      expect(compiler.requests.map((r) => r.options.precompilePreamble)).toEqual([true, false]);
-      expect(second.json()).toMatchObject({ preamble: 'disabled' });
-    });
-
-    it("passes the project's image settings to the compiler", async () => {
-      await app.inject({ method: 'POST', url: `/api/projects/${project.id}/compile` });
-      await app.inject({
-        method: 'PATCH',
-        url: `/api/projects/${project.id}`,
-        payload: { settings: { reuseImages: false, draftImages: true } },
-      });
-      await app.inject({ method: 'POST', url: `/api/projects/${project.id}/compile` });
-      expect(
-        compiler.requests.map(({ options: { reuseImages, draftImages } }) => ({
-          reuseImages,
-          draftImages,
-        })),
-      ).toEqual([
-        { reuseImages: true, draftImages: false },
-        { reuseImages: false, draftImages: true },
-      ]);
+      await app.inject({ method: 'POST', url });
+      const roots = compiler.requests.map((r) =>
+        new TextDecoder().decode(r.files.find((f) => f.path === 'main.tex')?.content),
+      );
+      expect(roots[0]).not.toContain(DRAFT_IMAGES_CODE);
+      expect(roots[1]).toContain(`\\begin{document}${DRAFT_IMAGES_CODE}`);
     });
 
     it('returns the references of the latest compile', async () => {
@@ -302,15 +273,6 @@ describe('server API', () => {
         url: `/api/projects/${project.id}/references`,
       });
       expect(response.json()).toEqual(compiler.references);
-    });
-
-    it('passes single-pass requests to the compiler (default: full)', async () => {
-      const url = `/api/projects/${project.id}/compile`;
-      await app.inject({ method: 'POST', url });
-      await app.inject({ method: 'POST', url, payload: { singlePass: true } });
-      const invalid = await app.inject({ method: 'POST', url, payload: { singlePass: 'yes' } });
-      expect(invalid.statusCode).toBe(400);
-      expect(compiler.requests.map((r) => r.options.singlePass)).toEqual([false, true]);
     });
 
     it('defaults to pdflatex and rejects unknown engines', async () => {
