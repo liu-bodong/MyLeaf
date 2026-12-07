@@ -15,8 +15,9 @@ An open-source, self-hostable collaborative LaTeX editor.
   a document outline panel.
 - **Compiling**: [InstanTeX](https://github.com/liu-bodong/instantex), a fast
   TeX engine (a paper recompiles in about 0.15 s), with TeX Live's `latexmk`
-  taking over for documents InstanTeX cannot compile yet; auto-compile after
-  a pause in typing, and a draft mode that shows images as boxes.
+  taking over for documents InstanTeX cannot compile yet; the PDF updates as
+  you type (the edited page in about 0.2 s), and a draft mode that shows
+  images as boxes.
 - **Projects**: file tree, drag-and-drop upload and `.zip` import.
 - **Appearance**: light and dark themes, editor font and layout settings.
 

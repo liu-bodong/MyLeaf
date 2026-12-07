@@ -1,15 +1,12 @@
 import type { ProjectSettings } from '@myleaf/project';
-import { formatSeconds } from '../settings/settings.js';
 
 interface CompileSettingsProps {
   readonly settings: ProjectSettings;
-  /** Pause in typing before auto-compile, in milliseconds (a setting). */
-  readonly autoCompileDelay: number;
   readonly onChange: (settings: Partial<ProjectSettings>) => void;
 }
 
 /** Checkboxes in the Recompile dropdown; finer options are in the settings window. */
-export function CompileSettings({ settings, autoCompileDelay, onChange }: CompileSettingsProps) {
+export function CompileSettings({ settings, onChange }: CompileSettingsProps) {
   return (
     <>
       <label>
@@ -20,7 +17,7 @@ export function CompileSettings({ settings, autoCompileDelay, onChange }: Compil
         />
         <span>
           Auto-compile
-          <small>{`After a ${formatSeconds(autoCompileDelay)} pause in typing`}</small>
+          <small>Update the PDF as you type</small>
         </span>
       </label>
       <label>

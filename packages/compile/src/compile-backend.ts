@@ -43,6 +43,50 @@ export interface CompileResult {
   readonly fallbackReason: string | null;
 }
 
+/** A compile's PDF, as `readPdf` returns it. */
+export interface PdfOutput {
+  readonly data: Uint8Array;
+  /**
+   * One hash per page of how the page looks (InstanTeX's), so a viewer can
+   * redraw only the pages that changed; null when the compiler gives none.
+   */
+  readonly pageHashes: readonly string[] | null;
+  /**
+   * The first pages of a compile still running, up to and including the
+   * pages with the latest edit: the pages after them are still those of the
+   * previous PDF.
+   */
+  readonly preview: boolean;
+}
+
+export interface CompileOptions {
+  /**
+   * Called when a preview of the compile's PDF can be read with `readPdf`,
+   * before the compile ends.
+   */
+  readonly onPreview?: () => void;
+  /**
+   * Aborted when a newer compile replaces this one: the compile ends early
+   * (after its preview, if one is due) with `CompileSupersededError`.
+   */
+  readonly signal?: CompileAbortSignal;
+}
+
+/** The part of an `AbortSignal` a compile uses (this package has no DOM or Node types). */
+export interface CompileAbortSignal {
+  readonly aborted: boolean;
+  addEventListener(type: 'abort', listener: () => void, options?: { once?: boolean }): void;
+  removeEventListener(type: 'abort', listener: () => void): void;
+}
+
+/** A compile stopped because a newer one replaced it (`CompileOptions.signal`). */
+export class CompileSupersededError extends Error {
+  constructor() {
+    super('A newer compile replaced this one');
+    this.name = 'CompileSupersededError';
+  }
+}
+
 /** A position in a source file. `line` is 1-based; `column` is 1-based or null if unknown. */
 export interface SourceLocation {
   readonly file: ProjectPath;
@@ -70,10 +114,10 @@ export interface PdfRect extends PdfPoint {
  * serialized; compiles of different projects may run concurrently.
  */
 export interface CompileBackend {
-  compile(request: CompileRequest): Promise<CompileResult>;
+  compile(request: CompileRequest, options?: CompileOptions): Promise<CompileResult>;
 
-  /** The PDF of the latest compile, or `null` if none exists. */
-  readPdf(projectId: ProjectId): Promise<Uint8Array | null>;
+  /** The PDF of the latest compile (or its preview), or `null` if none exists. */
+  readPdf(projectId: ProjectId): Promise<PdfOutput | null>;
 
   /**
    * Label and citation numbers the latest compile recorded (its `.aux` files),

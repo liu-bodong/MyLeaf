@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { CompileSupersededError } from '@myleaf/compile';
 import type { CompileBackend, CompileRequest } from '@myleaf/compile';
 import { ProjectId } from '@myleaf/doc-model';
 import { parseProjectPath } from '@myleaf/project';
@@ -147,7 +148,7 @@ describe.each(SETUPS)('$name', ({ available, create, srcDir }) => {
     expect(result).toMatchObject({ status: 'success', hasPdf: true });
     expect(result.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
     const pdf = await backend.readPdf(req.projectId);
-    expect(new TextDecoder().decode(pdf?.slice(0, 5))).toBe('%PDF-');
+    expect(new TextDecoder().decode(pdf?.data.slice(0, 5))).toBe('%PDF-');
   });
 
   it('reports errors with their project file and line', async () => {
@@ -304,7 +305,7 @@ describe.skipIf(!hasTexLive || !hasInstantex)('InstantexCompileBackend fallback'
     ...overrides,
   });
   const pdfText = async (projectId: ProjectId) =>
-    Buffer.from((await backend.readPdf(projectId)) ?? []).toString('latin1');
+    Buffer.from((await backend.readPdf(projectId))?.data ?? []).toString('latin1');
 
   beforeAll(async () => {
     await warmInstantex();
@@ -341,6 +342,56 @@ describe.skipIf(!hasTexLive || !hasInstantex)('InstantexCompileBackend fallback'
     ).toMatchObject({ file: 'chapters/one.tex', line: 1 });
     // No pdfLaTeX run for it.
     await expect(stat(join(workRoot, req.projectId, 'out'))).rejects.toThrow();
+  });
+
+  it('previews the pages with an edit before the compile ends, and stops when superseded', async () => {
+    // Twelve pages of paragraphs, one per source line.
+    const paragraph = 'Words of a paragraph that fills some lines on the page. '.repeat(12);
+    const doc = (last: string) =>
+      String.raw`\documentclass{article}
+\begin{document}
+${Array.from({ length: 60 }, () => paragraph).join('\n\n')}
+
+${last}
+\end{document}
+`;
+    const req = request([file('main.tex', doc('The end.'))]);
+    expect(await backend.compile(req)).toMatchObject({ status: 'success', compiler: 'instantex' });
+    const final = await backend.readPdf(req.projectId);
+    expect(final).toMatchObject({ preview: false });
+    const pages = final?.pageHashes?.length ?? 0;
+    expect(pages).toBeGreaterThan(8);
+
+    // An edit on the last page: the run resumes near it, and previews it.
+    const previews: (readonly string[] | null)[] = [];
+    const edited = { ...req, files: [file('main.tex', doc('The very end.'))] };
+    const result = await backend.compile(edited, {
+      onPreview: () => {
+        void backend.readPdf(req.projectId).then((pdf) => {
+          expect(pdf?.preview).toBe(true);
+          previews.push(pdf?.pageHashes ?? null);
+        });
+      },
+    });
+    expect(result).toMatchObject({ status: 'success' });
+    await expect.poll(() => previews.length).toBe(1);
+    const after = await backend.readPdf(req.projectId);
+    expect(after?.pageHashes).toHaveLength(pages);
+    // Only the last page looks different.
+    expect(after?.pageHashes?.filter((hash, i) => hash !== final?.pageHashes?.[i])).toHaveLength(1);
+    expect(previews[0]).toEqual(after?.pageHashes);
+
+    // A compile whose signal is aborted ends superseded; the next one runs.
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      backend.compile(
+        { ...req, files: [file('main.tex', doc('Stop.'))] },
+        { signal: controller.signal },
+      ),
+    ).rejects.toThrow(CompileSupersededError);
+    expect(await backend.compile(req)).toMatchObject({ status: 'success' });
+    expect(await pdfText(req.projectId)).toContain('%PDF-');
   });
 
   it('compiles PDF figures and Times fonts itself', async () => {

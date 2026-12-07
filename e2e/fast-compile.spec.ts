@@ -1,17 +1,14 @@
 import { expect, test } from '@playwright/test';
 
-test('auto-compile updates the PDF after typing, compiled by InstanTeX', async ({ page }) => {
+test('auto-compile updates the PDF as you type, compiled by InstanTeX', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('New project name').fill('Auto-compile');
   await page.getByRole('button', { name: 'Create' }).click();
   await expect(page.locator('.cm-content')).toContainText('Start writing here.');
 
-  // Off by default.
+  // On by default.
   await page.getByRole('button', { name: 'Compile settings' }).click();
-  const autoCompile = page.getByRole('checkbox', { name: /Auto-compile/ });
-  await expect(autoCompile).not.toBeChecked();
-  await autoCompile.check();
-  await expect(autoCompile).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: /Auto-compile/ })).toBeChecked();
   await page.getByRole('button', { name: 'Compile settings' }).click();
 
   // Typing alone triggers compiles.
@@ -22,13 +19,16 @@ test('auto-compile updates the PDF after typing, compiled by InstanTeX', async (
   await expect(page.locator('.pdf-page canvas')).toHaveCount(1);
   await expect(page.getByTestId('compiler')).toHaveText('· InstanTeX');
 
-  await page.keyboard.insertText(' Second edit.');
+  // Fast typing: each change compiles, replacing the compile before it.
+  await page.keyboard.type(' Second edit.', { delay: 20 });
   await expect(page.locator('.diagnostics .status')).toHaveText('success');
   await expect(page.getByTestId('compiler')).toHaveText('· InstanTeX');
   await expect(editor).toContainText('Second edit.');
 
   // The setting persists.
+  await page.getByRole('button', { name: 'Compile settings' }).click();
+  await page.getByRole('checkbox', { name: /Auto-compile/ }).uncheck();
   await page.reload();
   await page.getByRole('button', { name: 'Compile settings' }).click();
-  await expect(page.getByRole('checkbox', { name: /Auto-compile/ })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: /Auto-compile/ })).not.toBeChecked();
 });

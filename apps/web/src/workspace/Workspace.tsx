@@ -19,7 +19,6 @@ import { useOutline } from '../editor/use-outline.js';
 import { useProjectMacros } from '../editor/use-project-macros.js';
 import { useReferences } from '../editor/use-references.js';
 import { PdfViewer } from '../pdf/PdfViewer.js';
-import { useSettings } from '../settings/use-settings.js';
 import type { PdfViewState, PdfViewerHandle } from '../pdf/PdfViewer.js';
 import { Dialog } from '../ui/Dialog.js';
 import { Icon } from '../ui/icons.js';
@@ -47,7 +46,7 @@ import { ProjectSettingsSection } from './ProjectSettingsSection.js';
 import { shortcut } from './shortcuts.js';
 import { TopBar } from './TopBar.js';
 
-/** Delay between the last keystroke and saving. */
+/** Delay between the last keystroke and saving, without auto-compile. */
 const SAVE_DELAY_MS = 800;
 
 /** How long a forward-search highlight stays in the PDF; keep in sync with `pdf-highlight-fade`. */
@@ -87,7 +86,6 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
   const [editHistory, setEditHistory] = useState<EditHistory | null>(null);
   const [pdfView, setPdfView] = useState<PdfViewState>({ page: 0, pages: 0, zoom: null });
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const { settings: preferences } = useSettings();
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -102,10 +100,10 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
   const pendingSave = useRef<PendingSave | null>(null);
   /** Line to move to once a newly opened document is in the editor. */
   const pendingLine = useRef<number | null>(null);
-  const compilingRef = useRef(false);
-  /** A compile was requested while one was running: run one more afterwards. */
-  const compileQueued = useRef(false);
-  const autoCompileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Saves in progress, in order. */
+  const saving = useRef<Promise<void>>(Promise.resolve());
+  /** Counts compile requests; only the latest one's end clears `compiling`. */
+  const compiles = useRef(0);
 
   const report = useCallback((reason: unknown) => setError(errorMessage(reason)), []);
   const projectMacros = useProjectMacros(
@@ -148,20 +146,25 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
     setFiles(await api.listFiles(projectId));
   }, [projectId]);
 
-  /** Writes any unsaved edit immediately. */
-  const flushSave = useCallback(async () => {
+  /** Writes any unsaved edit immediately, after the saves already in progress. */
+  const flushSave = useCallback(() => {
     const pending = pendingSave.current;
-    if (pending === null) return;
+    if (pending === null) return saving.current;
     clearTimeout(pending.timer);
     pendingSave.current = null;
     setSaveState('saving');
-    try {
-      await api.writeFile(projectId, pending.path, pending.text);
-      setSaveState(pendingSave.current === null ? 'saved' : 'unsaved');
-    } catch (reason) {
-      setSaveState('error');
-      throw reason;
-    }
+    const save = saving.current
+      .catch(() => undefined)
+      .then(() => api.writeFile(projectId, pending.path, pending.text))
+      .then(
+        () => setSaveState(pendingSave.current === null ? 'saved' : 'unsaved'),
+        (reason: unknown) => {
+          setSaveState('error');
+          throw reason;
+        },
+      );
+    saving.current = save;
+    return save;
   }, [projectId]);
 
   const openFile = useCallback(
@@ -208,46 +211,28 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
     };
   }, [projectId, report]);
 
-  /** Compiles; a request during a running compile triggers one more compile afterwards. */
+  /**
+   * Saves and compiles. A compile started while another runs replaces it on
+   * the server, which ends the older one after its preview (ADR 0018).
+   */
   const compile = useCallback(async () => {
-    if (compilingRef.current) {
-      compileQueued.current = true;
-      return;
-    }
-    compilingRef.current = true;
+    const id = ++compiles.current;
     setCompiling(true);
     try {
-      do {
-        compileQueued.current = false;
-        await flushSave();
-        const compiled = await api.compile(projectId);
-        setResult(compiled);
-        setHighlights([]);
-        if (compiled.hasPdf) setPdfVersion((version) => version + 1);
-      } while (compileQueued.current);
+      await flushSave();
+      const compiled = await api.compile(projectId, () => setPdfVersion((version) => version + 1));
+      if (compiled === null) return;
+      setResult(compiled);
+      setHighlights([]);
+      if (compiled.hasPdf) setPdfVersion((version) => version + 1);
     } catch (reason) {
       report(reason);
     } finally {
-      compilingRef.current = false;
-      setCompiling(false);
+      if (id === compiles.current) setCompiling(false);
     }
   }, [flushSave, projectId, report]);
 
-  useEffect(
-    () => () => {
-      if (autoCompileTimer.current !== null) clearTimeout(autoCompileTimer.current);
-    },
-    [],
-  );
-
   const autoCompile = project?.settings.autoCompile === true;
-
-  useEffect(() => {
-    if (!autoCompile && autoCompileTimer.current !== null) {
-      clearTimeout(autoCompileTimer.current);
-      autoCompileTimer.current = null;
-    }
-  }, [autoCompile]);
 
   const handleChange = useCallback(
     (text: string) => {
@@ -261,20 +246,10 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
       };
       setSaveState('unsaved');
       noteOutlineEdit(text);
-      if (autoCompile) {
-        if (autoCompileTimer.current !== null) clearTimeout(autoCompileTimer.current);
-        autoCompileTimer.current = setTimeout(() => void compile(), preferences.autoCompileDelay);
-      }
+      // On every change: the server keeps up by resuming just before the edit.
+      if (autoCompile) void compile();
     },
-    [
-      autoCompile,
-      compile,
-      document,
-      flushSave,
-      noteOutlineEdit,
-      preferences.autoCompileDelay,
-      report,
-    ],
+    [autoCompile, compile, document, flushSave, noteOutlineEdit, report],
   );
 
   /** Applies a settings change immediately and reverts it if saving fails. */
@@ -753,7 +728,6 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
                 compileSettings={
                   <CompileSettings
                     settings={project.settings}
-                    autoCompileDelay={preferences.autoCompileDelay}
                     onChange={(settings) => {
                       void updateSettings(settings)
                         // Show the change in a new PDF.

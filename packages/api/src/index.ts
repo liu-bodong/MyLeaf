@@ -43,7 +43,26 @@ export interface CompileRequestBody {
   readonly engine?: TexEngine;
 }
 
-export type CompileResponse = CompileResult;
+/**
+ * `POST /api/projects/:id/compile` answers with one JSON event per line
+ * (`application/x-ndjson`): `preview` when `GET .../output.pdf` holds a
+ * preview of the compile's PDF, then `result`; or `superseded` when a newer
+ * compile of the project replaced this one; or `error`.
+ */
+export type CompileEvent =
+  | { readonly type: 'preview' }
+  | { readonly type: 'result'; readonly result: CompileResult }
+  | { readonly type: 'superseded' }
+  /** The compile could not run (not an error in the document). */
+  | { readonly type: 'error'; readonly message: string };
+
+/**
+ * Headers of `GET /api/projects/:id/output.pdf`: the page hashes (comma
+ * separated; absent when the compiler gives none), and `1` for a preview,
+ * whose pages after the last edited one are still the previous PDF's.
+ */
+export const PDF_PAGE_HASHES_HEADER = 'x-myleaf-page-hashes';
+export const PDF_PREVIEW_HEADER = 'x-myleaf-preview';
 
 /** `GET /api/projects/:id/references`: numbers recorded by the latest compile; null before one. */
 export type ReferencesResponse = AuxReferences | null;

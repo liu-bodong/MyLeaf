@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
+import { turnOffAutoCompile } from './auto-compile.js';
+
 const MAIN = String.raw`\documentclass{article}
 \begin{document}
 \section{Introduction}
@@ -27,6 +29,7 @@ test('outline lists headings of the main and included files and goes to them in 
   await page.getByLabel('New project name').fill('Outline');
   await page.getByRole('button', { name: 'Create' }).click();
   await expect(page.locator('.cm-content')).toContainText('Start writing here.');
+  await turnOffAutoCompile(page);
 
   await replaceEditorText(page, MAIN);
   await page.getByRole('button', { name: 'New file' }).click();

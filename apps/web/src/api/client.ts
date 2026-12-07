@@ -1,6 +1,6 @@
 import { apiRoutes } from '@myleaf/api';
 import type {
-  CompileResponse,
+  CompileEvent,
   ErrorResponse,
   FileEntryDto,
   ForwardSearchResponse,
@@ -9,7 +9,7 @@ import type {
   ReferencesResponse,
   UpdateProjectRequest,
 } from '@myleaf/api';
-import type { PdfPoint, SourceLocation } from '@myleaf/compile';
+import type { CompileResult, PdfPoint, SourceLocation } from '@myleaf/compile';
 import type { ProjectId } from '@myleaf/doc-model';
 import type { ProjectPath } from '@myleaf/project';
 
@@ -81,8 +81,38 @@ export class ApiClient {
     return this.#json('POST', apiRoutes.moveFile(id), { from, to });
   }
 
-  compile(id: ProjectId): Promise<CompileResponse> {
-    return this.#json('POST', apiRoutes.compile(id), {});
+  /**
+   * Compiles; `onPreview` is called when the PDF holds a preview of the
+   * compile (see `CompileEvent`). Null when a newer compile replaced this one.
+   */
+  async compile(id: ProjectId, onPreview: () => void): Promise<CompileResult | null> {
+    const response = await this.#fetch('POST', apiRoutes.compile(id), {
+      body: '{}',
+      headers: { 'content-type': 'application/json' },
+    });
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let buffered = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error('The compile ended without a result');
+      buffered += value;
+      let end: number;
+      while ((end = buffered.indexOf('\n')) >= 0) {
+        const event = JSON.parse(buffered.slice(0, end)) as CompileEvent;
+        buffered = buffered.slice(end + 1);
+        switch (event.type) {
+          case 'preview':
+            onPreview();
+            break;
+          case 'result':
+            return event.result;
+          case 'superseded':
+            return null;
+          case 'error':
+            throw new Error(event.message);
+        }
+      }
+    }
   }
 
   /** URL of the latest PDF; `version` defeats caching between compiles. */

@@ -59,6 +59,7 @@ const compilerStatus =
     : { level: instantex.level, message: `Compiling with latexmk only: ${instantex.reason}` };
 
 const app = buildApp({ store, compiler }, { logger: true });
+if (compiler instanceof InstantexCompileBackend) app.addHook('onClose', () => compiler.close());
 
 // Close the server cleanly on shutdown.
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
