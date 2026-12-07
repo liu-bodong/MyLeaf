@@ -13,7 +13,7 @@ export function ProjectSettingsSection({ settings, onChange }: ProjectSettingsSe
       <label className="settings-row">
         <span>
           Auto-compile
-          <small>Compile after a pause in typing</small>
+          <small>Update the PDF as you type</small>
         </span>
         <input
           type="checkbox"

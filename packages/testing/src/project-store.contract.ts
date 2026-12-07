@@ -65,13 +65,13 @@ export function describeProjectStoreContract(
           name: 'P',
           rootFile: path('main.tex'),
           files: [],
-          settings: { autoCompile: true },
+          settings: { autoCompile: false },
         });
-        expect(project.settings).toEqual({ autoCompile: true, draftImages: false });
+        expect(project.settings).toEqual({ autoCompile: false, draftImages: false });
         const updated = await store.updateProject(project.id, {
           settings: { draftImages: true },
         });
-        expect(updated.settings).toEqual({ autoCompile: true, draftImages: true });
+        expect(updated.settings).toEqual({ autoCompile: false, draftImages: true });
         expect((await store.getProject(project.id))?.settings).toEqual(updated.settings);
       });
 

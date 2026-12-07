@@ -1,3 +1,4 @@
+import { PDF_PAGE_HASHES_HEADER, PDF_PREVIEW_HEADER } from '@myleaf/api';
 import type { PdfPoint, PdfRect } from '@myleaf/compile';
 import {
   GlobalWorkerOptions,
@@ -53,7 +54,11 @@ export interface PdfViewerHandle {
 }
 
 interface PdfViewerProps {
-  /** PDF to show; a new URL loads a new version, keeping the scroll position. */
+  /**
+   * PDF to show; a new URL loads a new version, keeping the scroll position
+   * and redrawing only the pages that changed (by the server's page hashes).
+   * A preview replaces only its own pages (ADR 0018).
+   */
   readonly url: string | null;
   /** Boxes to highlight, e.g. from forward search. The first is scrolled into view. */
   readonly highlights: readonly PdfRect[];
@@ -67,10 +72,14 @@ interface PdfViewerProps {
   readonly ref?: Ref<PdfViewerHandle>;
 }
 
-interface LoadedDocument {
+/** A page on screen: page `index` (1-based) of `pdf`. */
+interface ShownPage {
   readonly pdf: PDFDocumentProxy;
-  /** Page sizes in PDF points. */
-  readonly pages: readonly Size[];
+  readonly index: number;
+  /** In PDF points. */
+  readonly size: Size;
+  /** How the page looks (see `PdfOutput.pageHashes`); null if unknown. */
+  readonly hash: string | null;
 }
 
 /** Display geometry of the loaded document at the current scale. */
@@ -90,10 +99,10 @@ const RERENDER_DELAY_MS = 120;
 const READING_LINE = 1 / 3;
 
 /**
- * PDF.js-based viewer. Only pages near the visible area are rendered, and a
- * page keeps showing its previous version until the new one is drawn, so
- * recompiling neither flashes nor waits for off-screen pages. PDF.js is
- * confined to this module.
+ * PDF.js-based viewer. Only pages near the visible area are rendered, a page
+ * keeps showing its previous version until the new one is drawn, and a page
+ * that looks as before is not drawn again, so recompiling neither flashes
+ * nor waits for off-screen pages. PDF.js is confined to this module.
  */
 export function PdfViewer({
   url,
@@ -105,7 +114,9 @@ export function PdfViewer({
   ref,
 }: PdfViewerProps) {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
-  const [document, setDocument] = useState<LoadedDocument | null>(null);
+  const [pages, setPages] = useState<readonly ShownPage[]>([]);
+  /** Documents loaded and not yet released. */
+  const loaded = useRef(new Set<PDFDocumentProxy>());
   const [error, setError] = useState<string | null>(null);
   const [pane, setPane] = useState<Size | null>(null);
   const [page, setPage] = useState(1);
@@ -115,30 +126,56 @@ export function PdfViewer({
     let cancelled = false;
     // Once displayed, a document is released by the effect below instead.
     let adopted = false;
-    const task = getDocument({ url, worker: pdfWorker() });
-    task.promise
-      .then(async (pdf) => {
-        const viewports = await Promise.all(
-          Array.from({ length: pdf.numPages }, async (_, index) =>
-            (await pdf.getPage(index + 1)).getViewport({ scale: 1 }),
-          ),
-        );
-        if (cancelled) return;
-        setDocument({ pdf, pages: viewports.map(({ width, height }) => ({ width, height })) });
-        adopted = true;
-        setError(null);
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
-      });
+    const fetching = new AbortController();
+    let task: ReturnType<typeof getDocument> | null = null;
+    void (async () => {
+      const response = await fetch(url, { signal: fetching.signal });
+      if (!response.ok) throw new Error(`The PDF could not be loaded (${response.status})`);
+      const hashes = response.headers.get(PDF_PAGE_HASHES_HEADER)?.split(',') ?? null;
+      const preview = response.headers.get(PDF_PREVIEW_HEADER) === '1';
+      const data = new Uint8Array(await response.arrayBuffer());
+      if (cancelled) return;
+      task = getDocument({ data, worker: pdfWorker() });
+      const pdf = await task.promise;
+      const shown = await Promise.all(
+        Array.from({ length: pdf.numPages }, async (_, i) => {
+          const { width, height } = (await pdf.getPage(i + 1)).getViewport({ scale: 1 });
+          return { pdf, index: i + 1, size: { width, height }, hash: hashes?.[i] ?? null };
+        }),
+      );
+      if (cancelled) return;
+      loaded.current.add(pdf);
+      adopted = true;
+      // A preview holds the pages up to the edit; the rest are still the last PDF's.
+      setPages((current) => (preview ? [...shown, ...current.slice(shown.length)] : shown));
+      setError(null);
+    })().catch((reason: unknown) => {
+      if (!cancelled) setError(reason instanceof Error ? reason.message : String(reason));
+    });
     return () => {
       cancelled = true;
-      if (!adopted) void task.destroy();
+      fetching.abort();
+      if (!adopted) void task?.destroy();
     };
   }, [url, scroller]);
 
-  // Release a displayed document once it has been replaced.
-  useEffect(() => () => void document?.pdf.loadingTask.destroy(), [document]);
+  // Release documents none of whose pages are shown any more.
+  useEffect(() => {
+    const used = new Set(pages.map((shown) => shown.pdf));
+    for (const pdf of loaded.current) {
+      if (!used.has(pdf)) {
+        loaded.current.delete(pdf);
+        void pdf.loadingTask.destroy();
+      }
+    }
+  }, [pages]);
+  useEffect(() => {
+    const all = loaded.current;
+    return () => {
+      for (const pdf of all) void pdf.loadingTask.destroy();
+      all.clear();
+    };
+  }, []);
 
   // Track the pane size; a hidden pane (size 0) keeps the last size.
   useEffect(() => {
@@ -155,12 +192,13 @@ export function PdfViewer({
     return () => observer.disconnect();
   }, [scroller]);
 
+  const sizes = useMemo(() => pages.map((shown) => shown.size), [pages]);
   const layout = useMemo((): PageLayout | null => {
-    if (document === null || pane === null || document.pages.length === 0) return null;
-    const scale = displayScale(zoom, document.pages, pane, PAGE_GAP);
-    const heights = document.pages.map((size) => size.height * scale);
+    if (pane === null || sizes.length === 0) return null;
+    const scale = displayScale(zoom, sizes, pane, PAGE_GAP);
+    const heights = sizes.map((size) => size.height * scale);
     return { scale, heights, tops: pageTops(heights, PAGE_GAP) };
-  }, [document, pane, zoom]);
+  }, [sizes, pane, zoom]);
 
   /** Scroll position as page and fraction of its height, kept across zooms. */
   const anchor = useRef<{ index: number; fraction: number } | null>(null);
@@ -189,7 +227,7 @@ export function PdfViewer({
     scroller.scrollTo({ top: layout.tops[index]! + position.fraction * layout.heights[index]! });
   }, [layout, scroller]);
 
-  const lastPageCount = document?.pages.length ?? 0;
+  const lastPageCount = pages.length;
   const pageCount = url === null ? 0 : lastPageCount;
   const shownPage = pageCount === 0 ? 0 : Math.min(page, pageCount);
   const factor = layout === null || url === null ? null : zoomFactor(layout.scale);
@@ -225,11 +263,11 @@ export function PdfViewer({
         scroller.scrollTo({ top: layout.tops[index]! - PAGE_GAP });
       },
       readingPoint() {
-        if (scroller === null || layout === null || document === null) return null;
+        if (scroller === null || layout === null) return null;
         if (scroller.clientHeight === 0) return null;
         const y = scroller.scrollTop + scroller.clientHeight * READING_LINE;
         const index = pageIndexAt(layout.tops, y);
-        const size = document.pages[index]!;
+        const size = sizes[index]!;
         return {
           page: index + 1,
           x: size.width / 2,
@@ -237,7 +275,7 @@ export function PdfViewer({
         };
       },
     }),
-    [document, layout, scroller],
+    [sizes, layout, scroller],
   );
 
   const movePage = (delta: number) => {
@@ -283,16 +321,15 @@ export function PdfViewer({
       onScroll={updatePosition}
     >
       {error !== null && <div className="pdf-error">Could not display the PDF: {error}</div>}
-      {document !== null &&
-        layout !== null &&
-        document.pages.map((size, index) => (
+      {layout !== null &&
+        pages.map((shown, index) => (
           <PdfPage
             key={index}
-            pdf={document.pdf}
+            page={shown}
             pageNumber={index + 1}
             scale={layout.scale}
-            width={size.width * layout.scale}
-            height={size.height * layout.scale}
+            width={shown.size.width * layout.scale}
+            height={shown.size.height * layout.scale}
             scroller={scroller}
             highlights={highlights.filter((rect) => rect.page === index + 1)}
             onInverseSearch={onInverseSearch}
@@ -303,7 +340,8 @@ export function PdfViewer({
 }
 
 interface PdfPageProps {
-  readonly pdf: PDFDocumentProxy;
+  readonly page: ShownPage;
+  /** 1-based position in the viewer. */
   readonly pageNumber: number;
   /** CSS pixels per PDF point. */
   readonly scale: number;
@@ -316,11 +354,16 @@ interface PdfPageProps {
 }
 
 function PdfPage(props: PdfPageProps) {
-  const { pdf, pageNumber, scale, width, height, scroller, highlights, onInverseSearch } = props;
+  const { page, pageNumber, scale, width, height, scroller, highlights, onInverseSearch } = props;
+  const { pdf, index, hash } = page;
   const pageRef = useRef<HTMLDivElement>(null);
   const canvasHostRef = useRef<HTMLDivElement>(null);
-  /** Document of the canvas on screen; a re-render of the same document is a zoom. */
-  const renderedPdf = useRef<PDFDocumentProxy | null>(null);
+  /**
+   * What the canvas on screen shows: a page (by hash, or by document and
+   * number without one) at a scale. Redrawing the same page is a zoom.
+   */
+  const rendered = useRef<{ key: unknown; scale: number } | null>(null);
+  const keyOf: unknown = hash ?? pdf;
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
@@ -336,10 +379,12 @@ function PdfPage(props: PdfPageProps) {
 
   useEffect(() => {
     if (!visible) return;
+    const same = rendered.current !== null && rendered.current.key === keyOf;
+    if (same && rendered.current?.scale === scale) return;
     let task: RenderTask | null = null;
     let cancelled = false;
     const render = async () => {
-      const page = await pdf.getPage(pageNumber);
+      const page = await pdf.getPage(index);
       if (cancelled) return;
       const pixelRatio = window.devicePixelRatio || 1;
       const viewport = page.getViewport({ scale: scale * pixelRatio });
@@ -351,7 +396,7 @@ function PdfPage(props: PdfPageProps) {
       // Swap only when complete, so the previous version stays visible meanwhile.
       if (!cancelled) {
         canvasHostRef.current?.replaceChildren(canvas);
-        renderedPdf.current = pdf;
+        rendered.current = { key: keyOf, scale };
       }
     };
     // A new version renders at once; a zoom of the shown version waits for the zoom to settle.
@@ -362,14 +407,14 @@ function PdfPage(props: PdfPageProps) {
             console.error(`Could not render page ${pageNumber}`, reason);
           }
         }),
-      renderedPdf.current === pdf ? RERENDER_DELAY_MS : 0,
+      same ? RERENDER_DELAY_MS : 0,
     );
     return () => {
       cancelled = true;
       clearTimeout(timer);
       task?.cancel();
     };
-  }, [pdf, pageNumber, scale, visible]);
+  }, [pdf, index, keyOf, pageNumber, scale, visible]);
 
   return (
     <div

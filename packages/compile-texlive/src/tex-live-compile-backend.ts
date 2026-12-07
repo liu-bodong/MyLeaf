@@ -5,6 +5,7 @@ import type {
   CompileBackend,
   CompileRequest,
   CompileResult,
+  PdfOutput,
   PdfPoint,
   PdfRect,
   SourceLocation,
@@ -80,12 +81,13 @@ export class TexLiveCompileBackend implements CompileBackend {
     return this.#queues.run(request.projectId, () => this.#compile(request));
   }
 
-  async readPdf(projectId: ProjectId): Promise<Uint8Array | null> {
+  async readPdf(projectId: ProjectId): Promise<PdfOutput | null> {
     const state = await this.#readState(projectId);
     if (state === null) {
       return null;
     }
-    return readOptional(join(this.#outDir(projectId), `${state.jobName}.pdf`));
+    const data = await readOptional(join(this.#outDir(projectId), `${state.jobName}.pdf`));
+    return data === null ? null : { data, pageHashes: null, preview: false };
   }
 
   async readReferences(projectId: ProjectId): Promise<AuxReferences | null> {

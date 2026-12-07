@@ -14,8 +14,6 @@ export interface Settings {
   readonly lineNumbers: boolean;
   readonly lineWrapping: boolean;
   readonly highlightActiveLine: boolean;
-  /** Pause in typing before auto-compile starts, in milliseconds. */
-  readonly autoCompileDelay: number;
 }
 
 export const THEMES: readonly ThemePreference[] = ['system', 'light', 'dark'];
@@ -36,13 +34,6 @@ export const FONT_SIZE_MIN = 10;
 export const FONT_SIZE_MAX = 28;
 export const LINE_HEIGHT_MIN = 1;
 export const LINE_HEIGHT_MAX = 2.5;
-export const AUTO_COMPILE_DELAY_MIN = 200;
-export const AUTO_COMPILE_DELAY_MAX = 10_000;
-
-/** "1 s", "0.5 s", "2.5 s". */
-export function formatSeconds(ms: number): string {
-  return `${Number((ms / 1000).toFixed(2))} s`;
-}
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'system',
@@ -52,8 +43,6 @@ export const DEFAULT_SETTINGS: Settings = {
   lineNumbers: true,
   lineWrapping: true,
   highlightActiveLine: true,
-  // InstanTeX compiles a paper in about 0.15 s: a short pause keeps the PDF close behind.
-  autoCompileDelay: 500,
 };
 
 const STORAGE_KEY = 'myleaf.settings';
@@ -96,9 +85,6 @@ export function parseSettings(raw: string | null): Settings {
     lineNumbers: bool(saved.lineNumbers, d.lineNumbers),
     lineWrapping: bool(saved.lineWrapping, d.lineWrapping),
     highlightActiveLine: bool(saved.highlightActiveLine, d.highlightActiveLine),
-    autoCompileDelay: finiteNumber(saved.autoCompileDelay)
-      ? clamp(Math.round(saved.autoCompileDelay), AUTO_COMPILE_DELAY_MIN, AUTO_COMPILE_DELAY_MAX)
-      : d.autoCompileDelay,
   };
 }
 

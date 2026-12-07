@@ -3,14 +3,14 @@ import type { ProjectPath } from './project-path.js';
 
 /** Per-project behaviour switches. */
 export interface ProjectSettings {
-  /** Compile automatically after a pause in editing. */
+  /** Compile on every change, so the PDF follows typing (ADR 0018). */
   readonly autoCompile: boolean;
   /** Draw images as boxes of their size (graphicx's `draft`), for faster compiles. */
   readonly draftImages: boolean;
 }
 
 export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
-  autoCompile: false,
+  autoCompile: true,
   draftImages: false,
 };
 

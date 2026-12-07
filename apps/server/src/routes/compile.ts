@@ -1,14 +1,14 @@
-import { TEX_ENGINES } from '@myleaf/api';
+import { PDF_PAGE_HASHES_HEADER, PDF_PREVIEW_HEADER, TEX_ENGINES } from '@myleaf/api';
 import type {
+  CompileEvent,
   CompileRequestBody,
-  CompileResponse,
   ForwardSearchRequest,
   ForwardSearchResponse,
   InverseSearchRequest,
   InverseSearchResponse,
   ReferencesResponse,
 } from '@myleaf/api';
-import { withDraftImages } from '@myleaf/compile';
+import { CompileSupersededError, withDraftImages } from '@myleaf/compile';
 import type { CompileBackend } from '@myleaf/compile';
 import { ProjectId } from '@myleaf/doc-model';
 import { ProjectNotFoundError, parseProjectPath } from '@myleaf/project';
@@ -24,6 +24,9 @@ export function registerCompileRoutes(
   store: ProjectStore,
   compiler: CompileBackend,
 ): void {
+  /** The running compile of each project, which a newer compile supersedes. */
+  const running = new Map<ProjectId, AbortController>();
+
   app.post<{ Params: IdParams; Body: CompileRequestBody | undefined }>(
     '/api/projects/:id/compile',
     {
@@ -37,7 +40,7 @@ export function registerCompileRoutes(
         },
       },
     },
-    async (request): Promise<CompileResponse> => {
+    async (request, reply) => {
       const id = ProjectId(request.params.id);
       const project = await store.getProject(id);
       if (project === null) {
@@ -55,12 +58,37 @@ export function registerCompileRoutes(
           };
         }),
       );
-      return compiler.compile({
-        projectId: id,
-        rootFile: project.rootFile,
-        engine: request.body?.engine ?? 'pdflatex',
-        files,
+      running.get(id)?.abort();
+      const controller = new AbortController();
+      running.set(id, controller);
+      // Events as they come: a preview, then the result.
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        'content-type': 'application/x-ndjson',
+        'cache-control': 'no-store',
       });
+      const send = (event: CompileEvent) => reply.raw.write(`${JSON.stringify(event)}\n`);
+      try {
+        const result = await compiler.compile(
+          {
+            projectId: id,
+            rootFile: project.rootFile,
+            engine: request.body?.engine ?? 'pdflatex',
+            files,
+          },
+          { signal: controller.signal, onPreview: () => send({ type: 'preview' }) },
+        );
+        send({ type: 'result', result });
+      } catch (error) {
+        if (error instanceof CompileSupersededError) send({ type: 'superseded' });
+        else {
+          request.log.error(error);
+          send({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+        }
+      } finally {
+        if (running.get(id) === controller) running.delete(id);
+        reply.raw.end();
+      }
     },
   );
 
@@ -74,7 +102,12 @@ export function registerCompileRoutes(
     if (pdf === null) {
       return reply.status(404).send({ error: 'NoOutput', message: 'No PDF has been compiled yet' });
     }
-    return reply.type('application/pdf').header('cache-control', 'no-store').send(Buffer.from(pdf));
+    if (pdf.pageHashes !== null) reply.header(PDF_PAGE_HASHES_HEADER, pdf.pageHashes.join(','));
+    if (pdf.preview) reply.header(PDF_PREVIEW_HEADER, '1');
+    return reply
+      .type('application/pdf')
+      .header('cache-control', 'no-store')
+      .send(Buffer.from(pdf.data));
   });
 
   app.post<{ Params: IdParams; Body: ForwardSearchRequest }>(

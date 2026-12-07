@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
-import { parseTexLog } from '@myleaf/compile';
+import { CompileSupersededError, parseTexLog } from '@myleaf/compile';
 import type {
   CompileBackend,
+  CompileOptions,
   CompileRequest,
   CompileResult,
   Diagnostic,
+  PdfOutput,
   PdfPoint,
   PdfRect,
   SourceLocation,
@@ -14,6 +17,7 @@ import type {
 import type { ProjectId } from '@myleaf/doc-model';
 import type { AuxReferences } from '@myleaf/latex-syntax';
 import type { ProjectFile, ProjectPath } from '@myleaf/project';
+import { InstantexServer } from './instantex-server.js';
 import { runProcess } from './run-process.js';
 import { synctexForward, synctexInverse } from './synctex.js';
 import type { SynctexTarget } from './synctex.js';
@@ -48,6 +52,8 @@ export interface InstantexCompileBackendOptions {
   readonly synctexCommand?: string;
 }
 
+/** A project's InstanTeX process stops after this long without a compile (it holds ~350 MB). */
+const IDLE_MS = 10 * 60_000;
 /** Most InstanTeX runs per compile: the first, one after the bibliography, and reruns. */
 const MAX_RUNS = 5;
 /** LaTeX's and packages' requests for another run (cross references, outlines, natbib). */
@@ -77,11 +83,15 @@ type Attempt =
   | { readonly kind: 'fallback'; readonly reason: string };
 
 /**
- * CompileBackend on InstanTeX (ADR 0017), a TeX engine that typesets pdfLaTeX
- * documents several times faster than pdfLaTeX, resuming from a snapshot of
- * the state after the preamble. It runs once per compile, plus BibTeX or
- * Biber when the citations or `.bib` files change, plus reruns LaTeX asks
- * for. Workspace per project:
+ * CompileBackend on InstanTeX (ADRs 0017, 0018), a TeX engine that typesets
+ * pdfLaTeX documents several times faster than pdfLaTeX. Each project has a
+ * long-running `instantex --serve` process that keeps copies of the
+ * document's state taken during each run, so a run after an edit resumes
+ * from just before the edit and reports a preview of the edited pages before
+ * it ends (`CompileOptions.onPreview`). It runs once per compile, plus BibTeX
+ * or Biber when the citations or `.bib` files change, plus reruns LaTeX asks
+ * for. A compile whose `signal` is aborted stops after its preview. The
+ * process stops after 10 minutes without a compile. Workspace per project:
  *
  *   <workRoot>/<project-id>/instantex/   copy of the source, with the
  *                                        engine's output beside it
@@ -114,6 +124,10 @@ export class InstantexCompileBackend implements CompileBackend {
   readonly #biber: string;
   readonly #synctex: string;
   readonly #queues = new SerialQueues<ProjectId>();
+  /** Each project's InstanTeX process, and the timer that stops it when idle. */
+  readonly #servers = new Map<ProjectId, { server: InstantexServer; idle?: NodeJS.Timeout }>();
+  /** The latest PDF InstanTeX wrote for a project (final or preview), with its page hashes. */
+  readonly #latest = new Map<ProjectId, PdfOutput>();
   #ready: Promise<void> = Promise.resolve();
 
   constructor(options: InstantexCompileBackendOptions) {
@@ -151,15 +165,17 @@ export class InstantexCompileBackend implements CompileBackend {
     return this.#ready;
   }
 
-  compile(request: CompileRequest): Promise<CompileResult> {
+  compile(request: CompileRequest, options: CompileOptions = {}): Promise<CompileResult> {
     return this.#queues.run(request.projectId, async () => {
+      if (options.signal?.aborted === true) throw new CompileSupersededError();
       await this.#ready;
       const started = performance.now();
       const attempt: Attempt =
         request.engine === 'pdflatex'
-          ? await this.#compile(request, started)
+          ? await this.#compile(request, started, options)
           : { kind: 'fallback', reason: '' };
       if (attempt.kind === 'done') return attempt.result;
+      this.#latest.delete(request.projectId);
       await this.#updateState(request.projectId, { compiler: 'fallback' });
       const result = await this.#fallback.compile(request);
       return {
@@ -170,10 +186,13 @@ export class InstantexCompileBackend implements CompileBackend {
     });
   }
 
-  async readPdf(projectId: ProjectId): Promise<Uint8Array | null> {
+  async readPdf(projectId: ProjectId): Promise<PdfOutput | null> {
+    const latest = this.#latest.get(projectId);
+    if (latest !== undefined) return latest;
     const state = await this.#readState(projectId);
     if (state?.compiler !== 'instantex') return this.#fallback.readPdf(projectId);
-    return readOptional(join(this.#dir(projectId), `${state.jobName}.pdf`));
+    const data = await readOptional(join(this.#dir(projectId), `${state.jobName}.pdf`));
+    return data === null ? null : { data, pageHashes: null, preview: false };
   }
 
   async readReferences(projectId: ProjectId): Promise<AuxReferences | null> {
@@ -196,10 +215,51 @@ export class InstantexCompileBackend implements CompileBackend {
 
   discard(projectId: ProjectId): Promise<void> {
     return this.#queues.run(projectId, async () => {
+      this.#stopServer(projectId);
+      this.#latest.delete(projectId);
       await rm(this.#dir(projectId), { recursive: true, force: true });
       await rm(this.#stateFile(projectId), { force: true });
       await this.#fallback.discard(projectId);
     });
+  }
+
+  /** Stops every project's InstanTeX process (when the server shuts down). */
+  close(): void {
+    for (const projectId of [...this.#servers.keys()]) this.#stopServer(projectId);
+  }
+
+  /** The project's InstanTeX process for `rootFile`, started on its first run. */
+  #server(projectId: ProjectId, rootFile: ProjectPath, dir: string): InstantexServer {
+    const entry = this.#servers.get(projectId);
+    if (entry !== undefined) clearTimeout(entry.idle);
+    if (entry?.server.file === rootFile) return entry.server;
+    if (entry !== undefined) this.#stopServer(projectId);
+    const server = new InstantexServer({
+      command: this.#command,
+      args: ['--latex', '--quiet', '--file-line-error', '--synctex'],
+      file: rootFile,
+      cwd: dir,
+      env: { ...texEnv(dir), INSTANTEX_CACHE: this.#cacheDir },
+      timeoutMs: this.#timeoutMs,
+    });
+    this.#servers.set(projectId, { server });
+    return server;
+  }
+
+  #idle(projectId: ProjectId): void {
+    const entry = this.#servers.get(projectId);
+    if (entry === undefined) return;
+    clearTimeout(entry.idle);
+    entry.idle = setTimeout(() => this.#stopServer(projectId), IDLE_MS);
+    entry.idle.unref();
+  }
+
+  #stopServer(projectId: ProjectId): void {
+    const entry = this.#servers.get(projectId);
+    if (entry === undefined) return;
+    clearTimeout(entry.idle);
+    entry.server.close();
+    this.#servers.delete(projectId);
   }
 
   /** InstanTeX's SyncTeX data of the latest compile, if it made the PDF. */
@@ -213,7 +273,23 @@ export class InstantexCompileBackend implements CompileBackend {
     return { command: this.#synctex, pdf, srcDir: dir };
   }
 
-  async #compile(request: CompileRequest, started: number): Promise<Attempt> {
+  async #compile(
+    request: CompileRequest,
+    started: number,
+    options: CompileOptions,
+  ): Promise<Attempt> {
+    try {
+      return await this.#compileRuns(request, started, options);
+    } finally {
+      this.#idle(request.projectId);
+    }
+  }
+
+  async #compileRuns(
+    request: CompileRequest,
+    started: number,
+    options: CompileOptions,
+  ): Promise<Attempt> {
     const { projectId, rootFile } = request;
     const dir = this.#dir(projectId);
     const jobName = jobNameOf(rootFile);
@@ -232,22 +308,31 @@ export class InstantexCompileBackend implements CompileBackend {
     // InstanTeX writes no PDF when no page was shipped out: never show the last one.
     await rm(join(dir, `${jobName}.pdf`), { force: true });
 
-    let run: ProcessResult;
+    const server = this.#server(projectId, rootFile, dir);
+    const preview = (pageHashes: readonly string[]) => {
+      let data: Uint8Array;
+      try {
+        // At once: the next run may write a new preview.
+        data = new Uint8Array(readFileSync(join(dir, `${jobName}.preview.pdf`)));
+      } catch {
+        return;
+      }
+      this.#latest.set(projectId, { data, pageHashes, preview: true });
+      options.onPreview?.();
+    };
+    let timedOut = false;
+    let pageHashes: readonly string[] = [];
     let log = '';
     for (let runs = 1; ; runs++) {
-      try {
-        run = await this.#run(
-          this.#command,
-          ['--latex', '--quiet', '--file-line-error', '--synctex', rootFile],
-          dir,
-        );
-      } catch (error) {
-        return { kind: 'fallback', reason: `InstanTeX could not be started: ${String(error)}` };
+      if (options.signal?.aborted === true) throw new CompileSupersededError();
+      const outcome = await server.run(preview, options.signal);
+      if (outcome.kind === 'aborted') throw new CompileSupersededError();
+      if (outcome.kind === 'failed') return { kind: 'fallback', reason: outcome.reason };
+      if (outcome.kind === 'timeout') {
+        timedOut = true;
+        break;
       }
-      if (run.timedOut) break;
-      if (run.exitCode !== 0 && run.exitCode !== 1) {
-        return { kind: 'fallback', reason: 'InstanTeX stopped unexpectedly' };
-      }
+      pageHashes = outcome.pageHashes;
       log = await this.#readText(join(dir, `${jobName}.log`));
       if (runs === MAX_RUNS || UNSUPPORTED.test(log)) break;
       const inputs = await bibliographyInputs(dir, jobName, request.files);
@@ -271,11 +356,12 @@ export class InstantexCompileBackend implements CompileBackend {
     }
     const diagnostics = parseTexLog(log, (raw) => toProjectPath(dir, raw));
     const errors = diagnostics.filter((d) => d.severity === 'error');
-    const hasPdf = (await readOptional(join(dir, `${jobName}.pdf`))) !== null;
+    const pdf = await readOptional(join(dir, `${jobName}.pdf`));
+    const hasPdf = pdf !== null;
     // Errors only outside the project (in packages), or no PDF without any
     // error, are more likely InstanTeX's shortcomings than the document's.
     const engineFault = errors.length > 0 ? !errors.some(inProject) : !hasPdf;
-    if (!run.timedOut && engineFault) {
+    if (!timedOut && engineFault) {
       const first = errors[0]?.message;
       return {
         kind: 'fallback',
@@ -283,10 +369,12 @@ export class InstantexCompileBackend implements CompileBackend {
       };
     }
     await save('instantex');
+    if (pdf === null) this.#latest.delete(projectId);
+    else this.#latest.set(projectId, { data: pdf, pageHashes, preview: false });
     return {
       kind: 'done',
       result: {
-        status: run.timedOut ? 'timeout' : errors.length > 0 ? 'failure' : 'success',
+        status: timedOut ? 'timeout' : errors.length > 0 ? 'failure' : 'success',
         hasPdf,
         durationMs: Math.round(performance.now() - started),
         log,

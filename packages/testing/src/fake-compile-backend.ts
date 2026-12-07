@@ -1,7 +1,10 @@
+import { CompileSupersededError } from '@myleaf/compile';
 import type {
   CompileBackend,
+  CompileOptions,
   CompileRequest,
   CompileResult,
+  PdfOutput,
   PdfPoint,
   PdfRect,
   SourceLocation,
@@ -16,15 +19,25 @@ import type { AuxReferences } from '@myleaf/latex-syntax';
 export class FakeCompileBackend implements CompileBackend {
   readonly requests: CompileRequest[] = [];
   readonly discarded: ProjectId[] = [];
-  pdf: Uint8Array | null = null;
+  pdf: PdfOutput | null = null;
   /** Returned by `readReferences`. */
   references: AuxReferences | null = null;
   readonly rect: PdfRect = { page: 1, x: 10, y: 20, width: 30, height: 5 };
+  /**
+   * When set, a compile reports a preview, then waits for this; one whose
+   * signal was aborted meanwhile ends superseded.
+   */
+  hold: Promise<void> | null = null;
 
-  compile(request: CompileRequest): Promise<CompileResult> {
+  async compile(request: CompileRequest, options: CompileOptions = {}): Promise<CompileResult> {
     this.requests.push(request);
-    this.pdf = new TextEncoder().encode('%PDF-fake');
-    return Promise.resolve({
+    if (this.hold !== null) {
+      options.onPreview?.();
+      await this.hold;
+      if (options.signal?.aborted === true) throw new CompileSupersededError();
+    }
+    this.pdf = { data: new TextEncoder().encode('%PDF-fake'), pageHashes: ['1'], preview: false };
+    return {
       status: 'success',
       hasPdf: true,
       durationMs: 1,
@@ -32,9 +45,9 @@ export class FakeCompileBackend implements CompileBackend {
       diagnostics: [],
       compiler: 'instantex',
       fallbackReason: null,
-    });
+    };
   }
-  readPdf(): Promise<Uint8Array | null> {
+  readPdf(): Promise<PdfOutput | null> {
     return Promise.resolve(this.pdf);
   }
   readReferences(): Promise<AuxReferences | null> {

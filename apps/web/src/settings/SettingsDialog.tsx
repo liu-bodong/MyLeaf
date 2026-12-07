@@ -2,8 +2,6 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Dialog } from '../ui/Dialog.js';
 import {
-  AUTO_COMPILE_DELAY_MAX,
-  AUTO_COMPILE_DELAY_MIN,
   DEFAULT_SETTINGS,
   EDITOR_FONTS,
   FONT_SIZE_MAX,
@@ -148,34 +146,6 @@ export function SettingsDialog({ onClose, projectSection }: SettingsDialogProps)
               />
             </label>
           ))}
-        </section>
-        <section aria-labelledby="settings-compiling">
-          <h3 id="settings-compiling">Compiling</h3>
-          <label className="settings-row">
-            <span>
-              Auto-compile delay (s)
-              <small>Pause in typing before auto-compile starts</small>
-            </span>
-            <input
-              type="number"
-              min={AUTO_COMPILE_DELAY_MIN / 1000}
-              max={AUTO_COMPILE_DELAY_MAX / 1000}
-              step={0.1}
-              defaultValue={settings.autoCompileDelay / 1000}
-              onChange={(event) => {
-                const seconds = Number(event.target.value);
-                if (event.target.value === '' || !Number.isFinite(seconds)) return;
-                updateSettings({
-                  autoCompileDelay: Math.round(
-                    Math.min(
-                      AUTO_COMPILE_DELAY_MAX,
-                      Math.max(AUTO_COMPILE_DELAY_MIN, seconds * 1000),
-                    ),
-                  ),
-                });
-              }}
-            />
-          </label>
         </section>
         {projectSection}
         <footer className="settings-footer">

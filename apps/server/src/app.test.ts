@@ -1,4 +1,4 @@
-import type { ProjectDto } from '@myleaf/api';
+import type { CompileEvent, ProjectDto } from '@myleaf/api';
 import { DRAFT_IMAGES_CODE } from '@myleaf/compile';
 import { FakeCompileBackend, InMemoryProjectStore } from '@myleaf/testing';
 import type { FastifyInstance } from 'fastify';
@@ -18,6 +18,13 @@ describe('server API', () => {
       headers: { 'content-type': contentType },
       payload: body,
     });
+
+  /** The events of a compile response (one JSON object per line). */
+  const events = (body: string) =>
+    body
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as CompileEvent);
 
   beforeEach(async () => {
     compiler = new FakeCompileBackend();
@@ -85,14 +92,14 @@ describe('server API', () => {
     });
 
     it('updates settings partially and validates them', async () => {
-      expect(project.settings).toEqual({ autoCompile: false, draftImages: false });
+      expect(project.settings).toEqual({ autoCompile: true, draftImages: false });
       const response = await app.inject({
         method: 'PATCH',
         url: `/api/projects/${project.id}`,
-        payload: { settings: { autoCompile: true } },
+        payload: { settings: { autoCompile: false } },
       });
       expect(response.json<ProjectDto>().settings).toEqual({
-        autoCompile: true,
+        autoCompile: false,
         draftImages: false,
       });
       for (const settings of [
@@ -235,7 +242,10 @@ describe('server API', () => {
         url: `/api/projects/${project.id}/compile`,
         payload: { engine: 'xelatex' },
       });
-      expect(response.json()).toMatchObject({ status: 'success', hasPdf: true });
+      expect(response.headers['content-type']).toBe('application/x-ndjson');
+      expect(events(response.body)).toMatchObject([
+        { type: 'result', result: { status: 'success', hasPdf: true } },
+      ]);
       const [request] = compiler.requests;
       expect(request).toMatchObject({
         projectId: project.id,
@@ -243,6 +253,22 @@ describe('server API', () => {
         engine: 'xelatex',
       });
       expect(request?.files.map((f) => f.path)).toEqual(['chapters/one.tex', 'main.tex']);
+    });
+
+    it('ends a running compile when a newer one starts, after its preview', async () => {
+      let release = () => {};
+      compiler.hold = new Promise((resolve) => (release = resolve));
+      const url = `/api/projects/${project.id}/compile`;
+      const first = app.inject({ method: 'POST', url });
+      await expect.poll(() => compiler.requests.length).toBe(1);
+      const second = app.inject({ method: 'POST', url });
+      await expect.poll(() => compiler.requests.length).toBe(2);
+      release();
+      expect(events((await first).body)).toEqual([{ type: 'preview' }, { type: 'superseded' }]);
+      expect(events((await second).body)).toMatchObject([
+        { type: 'preview' },
+        { type: 'result', result: { status: 'success' } },
+      ]);
     });
 
     it('turns on draft images in the root file when the project asks for them', async () => {
@@ -298,6 +324,8 @@ describe('server API', () => {
         url: `/api/projects/${project.id}/output.pdf`,
       });
       expect(after.headers['content-type']).toBe('application/pdf');
+      expect(after.headers['x-myleaf-page-hashes']).toBe('1');
+      expect(after.headers['x-myleaf-preview']).toBeUndefined();
       expect(after.body).toBe('%PDF-fake');
     });
 
