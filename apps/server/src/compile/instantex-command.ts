@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 
-export type TexpressoChoice =
+export type InstantexChoice =
   | { readonly kind: 'enabled'; readonly command: string }
   /** `warn`: configured but unusable. `info`: not configured or not built. */
   | { readonly kind: 'disabled'; readonly level: 'warn' | 'info'; readonly reason: string };
@@ -13,17 +13,17 @@ const isExecutable = (path: string) =>
   );
 
 /**
- * Picks the TeXpresso binary for live preview (ADR 0012): `MYLEAF_TEXPRESSO`
- * if set (`off` disables live preview), otherwise the build of
- * vendor/texpresso/build.sh at `bundledPath` if it exists.
+ * Picks the InstanTeX binary (ADR 0017): `MYLEAF_INSTANTEX` if set (`off`
+ * compiles everything with latexmk), otherwise the build of
+ * vendor/instantex/build.sh at `bundledPath` if it exists.
  */
-export async function chooseTexpresso(
+export async function chooseInstantex(
   configured: string | undefined,
   bundledPath: string,
   executable: (path: string) => Promise<boolean> = isExecutable,
-): Promise<TexpressoChoice> {
+): Promise<InstantexChoice> {
   if (configured === 'off') {
-    return { kind: 'disabled', level: 'info', reason: 'MYLEAF_TEXPRESSO is off' };
+    return { kind: 'disabled', level: 'info', reason: 'MYLEAF_INSTANTEX is off' };
   }
   if (configured !== undefined && configured !== '') {
     return (await executable(configured))
@@ -31,14 +31,14 @@ export async function chooseTexpresso(
       : {
           kind: 'disabled',
           level: 'warn',
-          reason: `MYLEAF_TEXPRESSO (${configured}) is not an executable file; build it with vendor/texpresso/build.sh`,
+          reason: `MYLEAF_INSTANTEX (${configured}) is not an executable file; build it with vendor/instantex/build.sh`,
         };
   }
   return (await executable(bundledPath))
     ? { kind: 'enabled', command: bundledPath }
     : {
         kind: 'disabled',
-        level: 'info',
-        reason: `TeXpresso is not built (run vendor/texpresso/build.sh, or set MYLEAF_TEXPRESSO)`,
+        level: 'warn',
+        reason: `InstanTeX is not built (run vendor/instantex/build.sh, or set MYLEAF_INSTANTEX)`,
       };
 }

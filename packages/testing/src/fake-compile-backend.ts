@@ -8,7 +8,6 @@ import type {
 } from '@myleaf/compile';
 import type { ProjectId } from '@myleaf/doc-model';
 import type { AuxReferences } from '@myleaf/latex-syntax';
-import type { ProjectFile } from '@myleaf/project';
 
 /**
  * CompileBackend test double: records requests, "compiles" instantly and
@@ -18,8 +17,6 @@ export class FakeCompileBackend implements CompileBackend {
   readonly requests: CompileRequest[] = [];
   readonly discarded: ProjectId[] = [];
   pdf: Uint8Array | null = null;
-  /** Returned by `readBibliography`. */
-  bibliography: ProjectFile | null = null;
   /** Returned by `readReferences`. */
   references: AuxReferences | null = null;
   readonly rect: PdfRect = { page: 1, x: 10, y: 20, width: 30, height: 5 };
@@ -33,14 +30,12 @@ export class FakeCompileBackend implements CompileBackend {
       durationMs: 1,
       log: '',
       diagnostics: [],
-      preamble: request.options.precompilePreamble ? 'reused' : 'disabled',
+      compiler: 'instantex',
+      fallbackReason: null,
     });
   }
   readPdf(): Promise<Uint8Array | null> {
     return Promise.resolve(this.pdf);
-  }
-  readBibliography(): Promise<ProjectFile | null> {
-    return Promise.resolve(this.bibliography);
   }
   readReferences(): Promise<AuxReferences | null> {
     return Promise.resolve(this.references);

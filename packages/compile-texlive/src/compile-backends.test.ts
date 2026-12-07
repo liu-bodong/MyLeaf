@@ -1,0 +1,423 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { CompileBackend, CompileRequest } from '@myleaf/compile';
+import { ProjectId } from '@myleaf/doc-model';
+import { parseProjectPath } from '@myleaf/project';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { InstantexCompileBackend } from './instantex-compile-backend.js';
+import { withoutFilePathEntries } from './run-process.js';
+import { testPng } from './test-png.js';
+import { TexLiveCompileBackend } from './tex-live-compile-backend.js';
+
+const hasTexLive = (() => {
+  try {
+    execFileSync('latexmk', ['-v'], { stdio: 'ignore', env: withoutFilePathEntries(process.env) });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+/** MYLEAF_INSTANTEX, or vendor/instantex's build (vendor/instantex/build.sh). */
+const instantex =
+  process.env.MYLEAF_INSTANTEX ??
+  resolve(import.meta.dirname, '../../../vendor/instantex/build/bin/instantex');
+const hasInstantex = existsSync(instantex);
+
+const encoder = new TextEncoder();
+const file = (path: string, content: string) => ({
+  path: parseProjectPath(path),
+  content: encoder.encode(content),
+});
+
+const MAIN = String.raw`\documentclass{article}
+\begin{document}
+Hello from the root file.
+
+\input{chapters/one}
+\end{document}
+`;
+const CHAPTER = 'Text of chapter one.\n';
+
+interface Setup {
+  readonly name: string;
+  readonly available: boolean;
+  readonly create: (workRoot: string, timeoutMs: number) => CompileBackend;
+  /** Where the backend copies a project's files. */
+  readonly srcDir: (workRoot: string, projectId: ProjectId) => string;
+}
+
+const latexmk = (workRoot: string, timeoutMs: number) =>
+  new TexLiveCompileBackend({ workRoot, timeoutMs });
+
+const SETUPS: readonly Setup[] = [
+  {
+    name: 'TexLiveCompileBackend (requires TeX Live)',
+    available: hasTexLive,
+    create: latexmk,
+    srcDir: (workRoot, projectId) => join(workRoot, projectId, 'src'),
+  },
+  {
+    name: 'InstantexCompileBackend (requires TeX Live and InstanTeX)',
+    available: hasTexLive && hasInstantex,
+    create: (workRoot, timeoutMs) =>
+      new InstantexCompileBackend({
+        workRoot,
+        command: instantex,
+        fallback: latexmk(workRoot, timeoutMs),
+        timeoutMs,
+        // Shared by test runs: InstanTeX builds its LaTeX format once (~5 s).
+        cacheDir: join(tmpdir(), 'myleaf-test-instantex-cache'),
+      }),
+    srcDir: (workRoot, projectId) => join(workRoot, projectId, 'instantex'),
+  },
+];
+
+describe.each(SETUPS)('$name', ({ available, create, srcDir }) => {
+  if (!available) {
+    it.skip('needs its programs', () => undefined);
+    return;
+  }
+  let workRoot: string;
+  let backend: CompileBackend;
+  let nextId = 0;
+
+  const request = (
+    files: CompileRequest['files'],
+    projectId = ProjectId(`p${nextId++}`),
+    overrides: Partial<CompileRequest> = {},
+  ): CompileRequest => ({
+    projectId,
+    rootFile: parseProjectPath('main.tex'),
+    engine: 'pdflatex',
+    files,
+    ...overrides,
+  });
+
+  let tempDir: string;
+
+  beforeAll(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'myleaf-compile-'));
+    // Reached through a symlink, like macOS's /var -> /private/var: SyncTeX
+    // reports paths with symlinks resolved.
+    await mkdir(join(tempDir, 'real'));
+    // A junction on Windows, where symlinks need Developer Mode; ignored elsewhere.
+    await symlink(join(tempDir, 'real'), join(tempDir, 'link'), 'junction');
+    workRoot = join(tempDir, 'link');
+    backend = create(workRoot, 20_000);
+  });
+
+  afterAll(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('compiles a multi-file document to PDF', async () => {
+    const req = request([file('main.tex', MAIN), file('chapters/one.tex', CHAPTER)]);
+    const result = await backend.compile(req);
+
+    expect(result).toMatchObject({ status: 'success', hasPdf: true });
+    expect(result.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    const pdf = await backend.readPdf(req.projectId);
+    expect(new TextDecoder().decode(pdf?.slice(0, 5))).toBe('%PDF-');
+  });
+
+  it('reports errors with their project file and line', async () => {
+    const result = await backend.compile(
+      request([file('main.tex', MAIN), file('chapters/one.tex', 'Fine.\n\n\\undefinedmacro\n')]),
+    );
+    expect(result.status).toBe('failure');
+    expect(result.diagnostics).toContainEqual({
+      severity: 'error',
+      message: 'Undefined control sequence.',
+      file: 'chapters/one.tex',
+      line: 3,
+    });
+  });
+
+  it('maps between source and PDF positions', async () => {
+    const req = request([file('main.tex', MAIN), file('chapters/one.tex', CHAPTER)]);
+    await backend.compile(req);
+
+    const rects = await backend.forwardSearch(req.projectId, {
+      file: parseProjectPath('chapters/one.tex'),
+      line: 1,
+      column: null,
+    });
+    expect(rects.length).toBeGreaterThan(0);
+    const [rect] = rects;
+    expect(rect).toMatchObject({ page: 1 });
+
+    const location = await backend.inverseSearch(req.projectId, {
+      page: 1,
+      x: rect!.x + 10,
+      y: rect!.y + rect!.height / 2,
+    });
+    expect(location).toMatchObject({ file: 'chapters/one.tex', line: 1 });
+  });
+
+  it('keeps unchanged files and removes deleted ones between compiles', async () => {
+    const projectId = ProjectId('incremental');
+    const srcFile = (path: string) => join(srcDir(workRoot, projectId), ...path.split('/'));
+    await backend.compile(
+      request(
+        [file('main.tex', MAIN), file('chapters/one.tex', CHAPTER), file('old.tex', 'x')],
+        projectId,
+      ),
+    );
+    const before = await stat(srcFile('chapters/one.tex'));
+
+    await backend.compile(
+      request([file('main.tex', `${MAIN}%`), file('chapters/one.tex', CHAPTER)], projectId),
+    );
+
+    expect((await stat(srcFile('chapters/one.tex'))).mtimeMs).toBe(before.mtimeMs);
+    await expect(stat(srcFile('old.tex'))).rejects.toThrow();
+  });
+
+  it('does not let documents read files outside the project', async () => {
+    const result = await backend.compile(
+      request([
+        file(
+          'main.tex',
+          '\\documentclass{article}\\begin{document}\\input{/etc/hostname}\\end{document}',
+        ),
+      ]),
+    );
+    expect(result.status).toBe('failure');
+    expect(result.log).toContain("File `/etc/hostname.tex' not found");
+  });
+
+  it('stops runaway compiles', async () => {
+    const runaway = create(workRoot, 1_500);
+    const result = await runaway.compile(
+      request([
+        file(
+          'main.tex',
+          '\\documentclass{article}\\begin{document}\\loop\\iftrue\\repeat\\end{document}',
+        ),
+      ]),
+    );
+    expect(result.status).toBe('timeout');
+  });
+
+  it('reports the labels and citations of the latest compile', async () => {
+    const main = String.raw`\documentclass{article}
+\usepackage{natbib}
+\usepackage{cleveref}
+\begin{document}
+\section{One}\label{sec:one}
+See \cref{sec:one}, \cref{sec:two} and \citet{knuth}.
+\include{chapter}
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}
+`;
+    const chapter = String.raw`\section{Two}\label{sec:two}`;
+    const refs = '@book{knuth, author = {Donald Knuth}, title = {The TeXbook}, year = {1984}}\n';
+    const req = request([
+      file('main.tex', main),
+      file('chapter.tex', chapter),
+      file('refs.bib', refs),
+    ]);
+    expect(await backend.readReferences(req.projectId)).toBeNull();
+    await backend.compile(req);
+    const references = await backend.readReferences(req.projectId);
+    expect(references?.labels).toEqual({
+      'sec:one': { number: '1', page: '1', type: 'section' },
+      // From chapter.aux, read through \@input.
+      'sec:two': { number: '2', page: '2', type: 'section' },
+    });
+    expect(references?.citations).toEqual({
+      knuth: { number: '1', year: '1984', authors: 'Knuth' },
+    });
+  });
+
+  it('has no output before the first compile and after discard', async () => {
+    const req = request([file('main.tex', MAIN), file('chapters/one.tex', CHAPTER)]);
+    expect(await backend.readPdf(req.projectId)).toBeNull();
+    await backend.compile(req);
+    await backend.discard(req.projectId);
+    expect(await backend.readPdf(req.projectId)).toBeNull();
+  });
+});
+
+describe.skipIf(!hasTexLive || !hasInstantex)('InstantexCompileBackend fallback', () => {
+  let workRoot: string;
+  let backend: InstantexCompileBackend;
+  let nextId = 0;
+  const request = (
+    files: CompileRequest['files'],
+    overrides: Partial<CompileRequest> = {},
+  ): CompileRequest => ({
+    projectId: ProjectId(`f${nextId++}`),
+    rootFile: parseProjectPath('main.tex'),
+    engine: 'pdflatex',
+    files,
+    ...overrides,
+  });
+  const pdfText = async (projectId: ProjectId) =>
+    Buffer.from((await backend.readPdf(projectId)) ?? []).toString('latin1');
+
+  beforeAll(async () => {
+    workRoot = await mkdtemp(join(tmpdir(), 'myleaf-fallback-'));
+    backend = new InstantexCompileBackend({
+      workRoot,
+      command: instantex,
+      fallback: new TexLiveCompileBackend({ workRoot, timeoutMs: 20_000 }),
+      timeoutMs: 20_000,
+      cacheDir: join(tmpdir(), 'myleaf-test-instantex-cache'),
+    });
+  });
+
+  afterAll(async () => {
+    await rm(workRoot, { recursive: true, force: true });
+  });
+
+  it("maps InstanTeX's PDF to the source with pdfLaTeX's SyncTeX, made on demand", async () => {
+    const req = request([file('main.tex', MAIN), file('chapters/one.tex', CHAPTER)]);
+    expect(await backend.compile(req)).toMatchObject({ status: 'success', compiler: 'instantex' });
+    const synctexFile = join(workRoot, req.projectId, 'out', 'main.synctex.gz');
+    await expect(stat(synctexFile)).rejects.toThrow();
+    const rects = await backend.forwardSearch(req.projectId, {
+      file: parseProjectPath('chapters/one.tex'),
+      line: 1,
+      column: null,
+    });
+    expect(rects).toEqual([expect.objectContaining({ page: 1 })]);
+    // Made once per compile.
+    const made = (await stat(synctexFile)).mtimeMs;
+    const [rect] = rects;
+    expect(
+      await backend.inverseSearch(req.projectId, {
+        page: 1,
+        x: rect!.x + 10,
+        y: rect!.y + rect!.height / 2,
+      }),
+    ).toMatchObject({ file: 'chapters/one.tex', line: 1 });
+    expect((await stat(synctexFile)).mtimeMs).toBe(made);
+    // The PDF is still InstanTeX's.
+    expect(await backend.readPdf(req.projectId)).toEqual(
+      new Uint8Array(await readFile(join(workRoot, req.projectId, 'instantex', 'main.pdf'))),
+    );
+  });
+
+  it('compiles with latexmk what InstanTeX does not support, until it can again', async () => {
+    // A PDF image: InstanTeX cannot include PDFs yet.
+    const figure = (name: string) => String.raw`\documentclass{article}
+\usepackage{graphicx}
+\begin{document}
+Figure: \includegraphics{${name}}
+\end{document}
+`;
+    const projectId = ProjectId('fallback-pdf-image');
+    const pdfImage = new TextEncoder().encode(
+      '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 20]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n',
+    );
+    const withPdf = await backend.compile(
+      request(
+        [
+          file('main.tex', figure('plot.pdf')),
+          { path: parseProjectPath('plot.pdf'), content: pdfImage },
+        ],
+        { projectId },
+      ),
+    );
+    expect(withPdf).toMatchObject({ hasPdf: true, compiler: 'latexmk' });
+    expect(withPdf.fallbackReason).toMatch(/PDF inclusion is not supported yet/);
+    expect(
+      await backend.forwardSearch(projectId, {
+        file: parseProjectPath('main.tex'),
+        line: 4,
+        column: null,
+      }),
+    ).not.toEqual([]);
+
+    // A PNG instead: InstanTeX compiles it again.
+    const withPng = await backend.compile(
+      request(
+        [
+          file('main.tex', figure('plot.png')),
+          { path: parseProjectPath('plot.png'), content: testPng(30, 20) },
+        ],
+        { projectId },
+      ),
+    );
+    expect(withPng).toMatchObject({ hasPdf: true, compiler: 'instantex', fallbackReason: null });
+    expect(await pdfText(projectId)).toMatch(/\/Subtype\s*\/Image/);
+  });
+
+  it('compiles with latexmk documents whose fonts InstanTeX cannot embed yet', async () => {
+    // Times comes as virtual fonts, which InstanTeX would leave out of the PDF.
+    const result = await backend.compile(
+      request([
+        file(
+          'main.tex',
+          '\\documentclass{article}\n\\usepackage{mathptmx}\n\\begin{document}\nTimes.\n\\end{document}\n',
+        ),
+      ]),
+    );
+    expect(result).toMatchObject({
+      hasPdf: true,
+      compiler: 'latexmk',
+      fallbackReason: 'InstanTeX: virtual fonts are not supported yet',
+    });
+  });
+
+  it('reports errors in the document without falling back', async () => {
+    const result = await backend.compile(
+      request([
+        file('main.tex', '\\documentclass{article}\n\\begin{document}\n\\oops\n\\end{document}\n'),
+      ]),
+    );
+    expect(result).toMatchObject({ status: 'failure', compiler: 'instantex', hasPdf: false });
+    expect(result.diagnostics).toContainEqual({
+      severity: 'error',
+      message: 'Undefined control sequence.',
+      file: 'main.tex',
+      line: 3,
+    });
+  });
+
+  it('compiles other engines with latexmk, without a reason to show', async () => {
+    const result = await backend.compile(
+      request([file('main.tex', MAIN), file('chapters/one.tex', CHAPTER)], { engine: 'lualatex' }),
+    );
+    expect(result).toMatchObject({ compiler: 'latexmk', fallbackReason: null });
+  });
+
+  it('runs BibTeX again only when the citations or .bib files change', async () => {
+    const projectId = ProjectId('bibtex-reruns');
+    const main = (cite: string) => String.raw`\documentclass{article}
+\begin{document}
+See \cite{${cite}}.
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}
+`;
+    const refs = String.raw`@book{knuth, author = {Donald Knuth}, title = {The TeXbook}, year = {1984}}
+@book{lamport, author = {Leslie Lamport}, title = {LaTeX}, year = {1994}}
+`;
+    const compile = (cite: string) =>
+      backend.compile(
+        request([file('main.tex', main(cite)), file('refs.bib', refs)], { projectId }),
+      );
+    const bbl = () => readFile(join(workRoot, projectId, 'instantex', 'main.bbl'), 'utf8');
+    const undefinedCitations = (result: { diagnostics: readonly { message: string }[] }) =>
+      result.diagnostics.filter((d) => /Citation .* undefined/.test(d.message)).length;
+
+    const first = await compile('knuth');
+    expect(first.compiler).toBe('instantex');
+    expect(undefinedCitations(first)).toBe(0);
+    expect(await bbl()).toContain('\\bibitem{knuth}');
+    const bblTime = (await stat(join(workRoot, projectId, 'instantex', 'main.bbl'))).mtimeMs;
+    await compile('knuth');
+    expect((await stat(join(workRoot, projectId, 'instantex', 'main.bbl'))).mtimeMs).toBe(bblTime);
+
+    const changed = await compile('lamport');
+    expect(undefinedCitations(changed)).toBe(0);
+    expect(await bbl()).toContain('\\bibitem{lamport}');
+  });
+});

@@ -11,18 +11,13 @@ import {
   LINE_HEIGHT_MAX,
   LINE_HEIGHT_MIN,
 } from './settings.js';
-import type { AutoCompilePasses, Settings, ThemePreference } from './settings.js';
+import type { Settings, ThemePreference } from './settings.js';
 import { useSettings } from './use-settings.js';
 
 const THEME_LABELS: readonly { readonly value: ThemePreference; readonly label: string }[] = [
   { value: 'system', label: 'System' },
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
-];
-
-const PASSES_LABELS: readonly { readonly value: AutoCompilePasses; readonly label: string }[] = [
-  { value: 'single', label: 'One pass' },
-  { value: 'full', label: 'Full' },
 ];
 
 const CUSTOM_FONT = 'custom';
@@ -179,36 +174,6 @@ export function SettingsDialog({ onClose, projectSection }: SettingsDialogProps)
                   ),
                 });
               }}
-            />
-          </label>
-          <div className="settings-row">
-            <span id="settings-passes">
-              Auto-compile runs
-              <small>One pass is faster; full also settles references and the outline</small>
-            </span>
-            <div className="segmented" role="radiogroup" aria-labelledby="settings-passes">
-              {PASSES_LABELS.map(({ value, label }) => (
-                <button
-                  key={value}
-                  type="button"
-                  role="radio"
-                  aria-checked={settings.autoCompilePasses === value}
-                  onClick={() => updateSettings({ autoCompilePasses: value })}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <label className="settings-row">
-            <span>
-              Compile when live preview turns off
-              <small>Brings the PDF up to date with what the live pages showed</small>
-            </span>
-            <input
-              type="checkbox"
-              checked={settings.compileOnLiveOff}
-              onChange={(event) => updateSettings({ compileOnLiveOff: event.target.checked })}
             />
           </label>
         </section>

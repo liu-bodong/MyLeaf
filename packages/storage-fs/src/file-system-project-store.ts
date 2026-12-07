@@ -24,6 +24,7 @@ import type {
   CreateProjectInput,
   ProjectFileEntry,
   ProjectPath,
+  ProjectSettings,
   ProjectStore,
   ProjectSummary,
   UpdateProjectInput,
@@ -79,7 +80,7 @@ export class FileSystemProjectStore implements ProjectStore {
       }
       const summary = stored as ProjectSummary;
       // Metadata written before a setting existed takes its default.
-      return { ...summary, settings: { ...DEFAULT_PROJECT_SETTINGS, ...summary.settings } };
+      return { ...summary, settings: knownSettings(summary.settings) };
     } catch (error) {
       if (isErrnoException(error, 'ENOENT')) {
         return null;
@@ -305,17 +306,20 @@ function hasProjectSummaryShape(value: unknown): boolean {
     return false;
   }
   const record = settings as Record<string, unknown>;
-  const snapshots = record.liveSnapshots;
-  return (
-    ['autoCompile', 'precompilePreamble', 'livePreview', 'reuseImages', 'draftImages'].every(
-      (key) => record[key] === undefined || typeof record[key] === 'boolean',
-    ) &&
-    (snapshots === undefined ||
-      snapshots === null ||
-      (Number.isInteger(snapshots) && (snapshots as number) >= 0))
+  // Settings of earlier versions (e.g. precompilePreamble) are ignored.
+  return (['autoCompile', 'draftImages'] as const).every(
+    (key) => record[key] === undefined || typeof record[key] === 'boolean',
   );
 }
 
 function isErrnoException(error: unknown, ...codes: string[]): boolean {
   return error instanceof Error && 'code' in error && codes.includes(String(error.code));
+}
+
+/** The settings this version knows, with defaults for those not stored. */
+function knownSettings(stored: Partial<ProjectSettings> | undefined): ProjectSettings {
+  return {
+    autoCompile: stored?.autoCompile ?? DEFAULT_PROJECT_SETTINGS.autoCompile,
+    draftImages: stored?.draftImages ?? DEFAULT_PROJECT_SETTINGS.draftImages,
+  };
 }

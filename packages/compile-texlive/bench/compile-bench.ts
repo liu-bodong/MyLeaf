@@ -1,18 +1,23 @@
 /**
- * Compile-time benchmark for TexLiveCompileBackend on an 8-page paper.
- * Run after building: `pnpm bench`. Set BENCH_RUNS to change repetitions.
+ * Compile-time benchmark on an 8-page paper: InstanTeX (with latexmk as its
+ * fallback) against latexmk alone. Run after building: `pnpm bench`, with
+ * `MYLEAF_INSTANTEX` naming the binary (default: vendor/instantex's build).
+ * Set BENCH_RUNS to change repetitions.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { TexLiveCompileBackend } from '@myleaf/compile-texlive';
-import type { CompileResult } from '@myleaf/compile';
+import { join, resolve } from 'node:path';
+import { InstantexCompileBackend, TexLiveCompileBackend } from '@myleaf/compile-texlive';
+import type { CompileBackend, CompileResult } from '@myleaf/compile';
 import { ProjectId } from '@myleaf/doc-model';
 import { parseProjectPath } from '@myleaf/project';
 
 const RUNS = Number(process.env.BENCH_RUNS ?? 5);
 const paper = await readFile(new URL('paper.tex', import.meta.url), 'utf8');
+const instantex =
+  process.env.MYLEAF_INSTANTEX ??
+  resolve(import.meta.dirname, '../../../vendor/instantex/build/bin/instantex');
 
 /** Edits that need one pass (text) and two passes (a heading changes hyperref bookmarks). */
 const EDITS = {
@@ -24,34 +29,29 @@ const EDITS = {
 const median = (values: number[]) =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
 
-async function scenario(workRoot: string, precompilePreamble: boolean, singlePass = false) {
-  const backend = new TexLiveCompileBackend({ workRoot });
-  const projectId = ProjectId(
-    `bench-${precompilePreamble ? 'cached' : 'plain'}${singlePass ? '-single' : ''}`,
-  );
+async function scenario(backend: CompileBackend, name: string) {
+  const projectId = ProjectId(`bench-${name}`);
   const compile = async (source: string): Promise<CompileResult> => {
     const result = await backend.compile({
       projectId,
       rootFile: parseProjectPath('main.tex'),
       engine: 'pdflatex',
       files: [{ path: parseProjectPath('main.tex'), content: new TextEncoder().encode(source) }],
-      // The first compile is always full: there is no previous .aux yet.
-      options: { precompilePreamble, singlePass },
     });
     if (!result.hasPdf) throw new Error(`Benchmark compile failed:\n${result.log.slice(-2000)}`);
     return result;
   };
 
-  const timings: Record<string, number> = { 'First compile': (await compile(paper)).durationMs };
-  await compile(paper); // waits for the background preamble build, if any
+  const first = await compile(paper);
+  const timings: Record<string, number> = { 'First compile': first.durationMs };
   for (const [label, edit] of Object.entries(EDITS)) {
     const durations: number[] = [];
     for (let i = 1; i <= RUNS; i++) {
       const result = await compile(edit(i));
-      durations.push(result.durationMs);
-      if (precompilePreamble && result.preamble !== 'reused') {
-        throw new Error(`Expected the precompiled preamble to be reused, got ${result.preamble}`);
+      if (result.fallbackReason !== null) {
+        throw new Error(`InstanTeX fell back to latexmk: ${result.fallbackReason}`);
       }
+      durations.push(result.durationMs);
     }
     timings[label] = median(durations);
   }
@@ -61,17 +61,20 @@ async function scenario(workRoot: string, precompilePreamble: boolean, singlePas
 
 const workRoot = await mkdtemp(join(tmpdir(), 'myleaf-bench-'));
 try {
-  const plain = await scenario(workRoot, false);
-  const cached = await scenario(workRoot, true);
-  const single = await scenario(workRoot, true, true);
+  const latexmk = new TexLiveCompileBackend({ workRoot });
+  const plain = await scenario(latexmk, 'latexmk');
+  const fast = await scenario(
+    new InstantexCompileBackend({ workRoot, command: instantex, fallback: latexmk }),
+    'instantex',
+  );
   const version = execFileSync('pdflatex', ['--version'], { encoding: 'utf8' }).split('\n')[0];
   console.log(
     `${version}\nMedian of ${RUNS} runs (ms), compile only (excludes network and PDF display).\n`,
   );
-  console.log('| Scenario | Plain | Precompiled preamble | + single pass (while editing) |');
-  console.log('| --- | ---: | ---: | ---: |');
+  console.log('| Scenario | latexmk (pdfLaTeX) | InstanTeX |');
+  console.log('| --- | ---: | ---: |');
   for (const label of Object.keys(plain)) {
-    console.log(`| ${label} | ${plain[label]} | ${cached[label]} | ${single[label]} |`);
+    console.log(`| ${label} | ${plain[label]} | ${fast[label]} |`);
   }
 } finally {
   await rm(workRoot, { recursive: true, force: true });

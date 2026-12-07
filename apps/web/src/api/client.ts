@@ -1,12 +1,10 @@
 import { apiRoutes } from '@myleaf/api';
 import type {
-  CompileRequestBody,
   CompileResponse,
   ErrorResponse,
   FileEntryDto,
   ForwardSearchResponse,
   InverseSearchResponse,
-  LivePreviewInfo,
   ProjectDto,
   ReferencesResponse,
   UpdateProjectRequest,
@@ -83,8 +81,8 @@ export class ApiClient {
     return this.#json('POST', apiRoutes.moveFile(id), { from, to });
   }
 
-  compile(id: ProjectId, options: CompileRequestBody = {}): Promise<CompileResponse> {
-    return this.#json('POST', apiRoutes.compile(id), options);
+  compile(id: ProjectId): Promise<CompileResponse> {
+    return this.#json('POST', apiRoutes.compile(id), {});
   }
 
   /** URL of the latest PDF; `version` defeats caching between compiles. */
@@ -102,16 +100,6 @@ export class ApiClient {
 
   references(id: ProjectId): Promise<ReferencesResponse> {
     return this.#json('GET', apiRoutes.references(id));
-  }
-
-  livePreviewInfo(): Promise<LivePreviewInfo> {
-    return this.#json('GET', apiRoutes.livePreviewInfo());
-  }
-
-  /** WebSocket URL of a project's live preview, on the page's own host. */
-  livePreviewUrl(id: ProjectId): string {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${protocol}//${window.location.host}${apiRoutes.livePreview(id)}`;
   }
 
   async #json<T>(method: string, url: string, body?: unknown): Promise<T> {

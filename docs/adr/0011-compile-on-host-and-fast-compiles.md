@@ -1,6 +1,6 @@
 # 0011. Compile on the host; fast compiles (L1)
 
-- Status: Accepted
+- Status: Superseded by 0017
 - Date: 2026-11-14
 - Refines: ADR 0006
 

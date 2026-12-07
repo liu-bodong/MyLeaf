@@ -2,7 +2,7 @@
   "name": "@myleaf/server",
   "version": "0.0.0",
   "private": true,
-  "description": "MyLeaf HTTP/WebSocket server (composition root).",
+  "description": "MyLeaf HTTP server (composition root).",
   "license": "AGPL-3.0-only",
   "type": "module",
   "exports": {
@@ -19,14 +19,10 @@
     "dev": "MYLEAF_SAMPLE_PROJECT=../../samples/icml2027 node dist/main.js"
   },
   "dependencies": {
-    "@fastify/websocket": "catalog:",
     "@myleaf/api": "workspace:*",
     "@myleaf/compile": "workspace:*",
     "@myleaf/compile-texlive": "workspace:*",
     "@myleaf/doc-model": "workspace:*",
-    "@myleaf/live-pdftex": "workspace:*",
-    "@myleaf/live-preview": "workspace:*",
-    "@myleaf/live-texpresso": "workspace:*",
     "@myleaf/project": "workspace:*",
     "@myleaf/storage-fs": "workspace:*",
     "fastify": "catalog:",
@@ -35,9 +31,7 @@
   "devDependencies": {
     "@myleaf/testing": "workspace:*",
     "@types/node": "catalog:",
-    "@types/ws": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
-    "ws": "catalog:"
+    "vitest": "catalog:"
   }
 }

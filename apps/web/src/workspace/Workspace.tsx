@@ -1,13 +1,6 @@
 import type { FileEntryDto, ProjectDto } from '@myleaf/api';
 import type { ProjectSettings } from '@myleaf/project';
-import type {
-  CompileResult,
-  Diagnostic,
-  PdfPoint,
-  PdfRect,
-  SourceLocation,
-  TexEngine,
-} from '@myleaf/compile';
+import type { CompileResult, Diagnostic, PdfPoint, PdfRect, SourceLocation } from '@myleaf/compile';
 import type { ProjectId } from '@myleaf/doc-model';
 import type { OutlineEntry } from '@myleaf/latex-syntax';
 import { parseProjectPath } from '@myleaf/project';
@@ -17,10 +10,6 @@ import { api } from '../api/client.js';
 import { FilePreview } from '../files/FilePreview.js';
 import { previewType } from '../files/file-types.js';
 import { itemsFromFileList } from '../files/upload-items.js';
-import { engineName } from '../live/engine-name.js';
-import { LiveChannel } from '../live/live-channel.js';
-import { LivePreviewPane } from '../live/LivePreviewPane.js';
-import type { LivePreviewHandle, LiveSeed, LiveViewState } from '../live/LivePreviewPane.js';
 import type { UploadItem } from '../files/upload-items.js';
 import { LatexEditor } from '../editor/LatexEditor.js';
 import type { EditHistory, LatexEditorHandle } from '../editor/LatexEditor.js';
@@ -60,8 +49,6 @@ import { TopBar } from './TopBar.js';
 
 /** Delay between the last keystroke and saving. */
 const SAVE_DELAY_MS = 800;
-/** Full compiles (until references settle) or one engine pass while editing. */
-type CompileKind = 'full' | 'single';
 
 /** How long a forward-search highlight stays in the PDF; keep in sync with `pdf-highlight-fade`. */
 const HIGHLIGHT_MS = 1000;
@@ -100,22 +87,6 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
   const [editHistory, setEditHistory] = useState<EditHistory | null>(null);
   const [pdfView, setPdfView] = useState<PdfViewState>({ page: 0, pages: 0, zoom: null });
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  /** The server's live-preview engine, or `null` without live preview. */
-  const [liveEngine, setLiveEngine] = useState<TexEngine | null>(null);
-  const [maxSnapshots, setMaxSnapshots] = useState<number | null>(null);
-  /** Whether the live pages map to the source and back (SyncTeX). */
-  const [liveSynctex, setLiveSynctex] = useState(false);
-  const [liveChannel] = useState(() => new LiveChannel());
-  /** Changing it remounts the live pane, which starts a new session. */
-  const [liveAttempt, setLiveAttempt] = useState(0);
-  /** What the live pane shows, while live preview is on. */
-  const [liveView, setLiveView] = useState<LiveViewState | null>(null);
-  /** The compiled PDF and page the live pane opens with, set when live preview is turned on. */
-  const [liveSeed, setLiveSeed] = useState<LiveSeed | null>(null);
-  /** Page of the live pane to show in the PDF once live preview is off. */
-  const pdfPageAfterLive = useRef<number | null>(null);
-  /** Whether the source changed since the last compile started. */
-  const editedSinceCompile = useRef(false);
   const { settings: preferences } = useSettings();
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -125,17 +96,15 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
   const [result, setResult] = useState<CompileResult | null>(null);
   const [pdfVersion, setPdfVersion] = useState(0);
   const [highlights, setHighlights] = useState<readonly PdfRect[]>([]);
-  const [liveHighlights, setLiveHighlights] = useState<readonly PdfRect[]>([]);
   const [error, setError] = useState<string | null>(null);
   const editorRef = useRef<LatexEditorHandle>(null);
   const pdfRef = useRef<PdfViewerHandle>(null);
-  const liveRef = useRef<LivePreviewHandle>(null);
   const pendingSave = useRef<PendingSave | null>(null);
   /** Line to move to once a newly opened document is in the editor. */
   const pendingLine = useRef<number | null>(null);
   const compilingRef = useRef(false);
-  /** A compile requested while one was running, to run afterwards; `full` wins over `single`. */
-  const compileQueued = useRef<CompileKind | null>(null);
+  /** A compile was requested while one was running: run one more afterwards. */
+  const compileQueued = useRef(false);
   const autoCompileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const report = useCallback((reason: unknown) => setError(errorMessage(reason)), []);
@@ -162,11 +131,6 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
     const timer = setTimeout(() => setHighlights([]), HIGHLIGHT_MS);
     return () => clearTimeout(timer);
   }, [highlights]);
-  useEffect(() => {
-    if (liveHighlights.length === 0) return;
-    const timer = setTimeout(() => setLiveHighlights([]), HIGHLIGHT_MS);
-    return () => clearTimeout(timer);
-  }, [liveHighlights]);
 
   const updateLayout = useCallback((change: Partial<Layout>) => {
     setLayout((current) => {
@@ -230,10 +194,6 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
       if (cancelled) return;
       setProject(loaded);
       setFiles(entries);
-      const liveInfo = await api.livePreviewInfo();
-      setLiveEngine(liveInfo.engine);
-      setMaxSnapshots(liveInfo.maxSnapshots);
-      setLiveSynctex(liveInfo.synctex);
       if (entries.some((entry) => entry.path === loaded.rootFile)) {
         const text = decodeText(await api.readFile(projectId, loaded.rootFile));
         if (!cancelled && text !== null) {
@@ -248,39 +208,30 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
     };
   }, [projectId, report]);
 
-  /**
-   * Compiles; a request during a running compile triggers one more compile
-   * afterwards. `single`: one engine pass, for auto-compile while editing.
-   */
-  const compile = useCallback(
-    async (kind: CompileKind = 'full') => {
-      if (compilingRef.current) {
-        if (compileQueued.current !== 'full') compileQueued.current = kind;
-        return;
-      }
-      compilingRef.current = true;
-      setCompiling(true);
-      try {
-        let next: CompileKind | null = kind;
-        while (next !== null) {
-          compileQueued.current = null;
-          editedSinceCompile.current = false;
-          await flushSave();
-          const compiled = await api.compile(projectId, { singlePass: next === 'single' });
-          setResult(compiled);
-          setHighlights([]);
-          if (compiled.hasPdf) setPdfVersion((version) => version + 1);
-          next = compileQueued.current;
-        }
-      } catch (reason) {
-        report(reason);
-      } finally {
-        compilingRef.current = false;
-        setCompiling(false);
-      }
-    },
-    [flushSave, projectId, report],
-  );
+  /** Compiles; a request during a running compile triggers one more compile afterwards. */
+  const compile = useCallback(async () => {
+    if (compilingRef.current) {
+      compileQueued.current = true;
+      return;
+    }
+    compilingRef.current = true;
+    setCompiling(true);
+    try {
+      do {
+        compileQueued.current = false;
+        await flushSave();
+        const compiled = await api.compile(projectId);
+        setResult(compiled);
+        setHighlights([]);
+        if (compiled.hasPdf) setPdfVersion((version) => version + 1);
+      } while (compileQueued.current);
+    } catch (reason) {
+      report(reason);
+    } finally {
+      compilingRef.current = false;
+      setCompiling(false);
+    }
+  }, [flushSave, projectId, report]);
 
   useEffect(
     () => () => {
@@ -289,11 +240,7 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
     [],
   );
 
-  const showLive = liveEngine !== null && project?.settings.livePreview === true;
-  /** Source and PDF positions map to the live pages, not the compiled PDF. */
-  const syncLive = showLive && liveSynctex;
-  /** Live preview already updates as you type: auto-compile pauses while it is on. */
-  const autoCompile = project?.settings.autoCompile === true && !showLive;
+  const autoCompile = project?.settings.autoCompile === true;
 
   useEffect(() => {
     if (!autoCompile && autoCompileTimer.current !== null) {
@@ -313,15 +260,10 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
         timer: setTimeout(() => void flushSave().catch(report), SAVE_DELAY_MS),
       };
       setSaveState('unsaved');
-      liveChannel.publish({ path: document.path, text });
       noteOutlineEdit(text);
-      editedSinceCompile.current = true;
       if (autoCompile) {
         if (autoCompileTimer.current !== null) clearTimeout(autoCompileTimer.current);
-        autoCompileTimer.current = setTimeout(
-          () => void compile(preferences.autoCompilePasses),
-          preferences.autoCompileDelay,
-        );
+        autoCompileTimer.current = setTimeout(() => void compile(), preferences.autoCompileDelay);
       }
     },
     [
@@ -329,28 +271,11 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
       compile,
       document,
       flushSave,
-      liveChannel,
       noteOutlineEdit,
       preferences.autoCompileDelay,
-      preferences.autoCompilePasses,
       report,
     ],
   );
-
-  // Once the PDF is back, show the page the live pane was on.
-  useEffect(() => {
-    const page = pdfPageAfterLive.current;
-    if (showLive || page === null) return;
-    pdfPageAfterLive.current = null;
-    pdfRef.current?.goToPage(page);
-  }, [showLive]);
-
-  /** A new live session starts from saved files: send the open document's unsaved text. */
-  const sendOpenDocumentToLive = useCallback(() => {
-    if (document?.kind === 'text' && editorRef.current !== null) {
-      liveChannel.publish({ path: document.path, text: editorRef.current.text() });
-    }
-  }, [document, liveChannel]);
 
   /** Applies a settings change immediately and reverts it if saving fails. */
   const updateSettings = async (settings: Partial<ProjectSettings>) => {
@@ -366,19 +291,13 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
     }
   };
 
-  /** Forward search, on the live pages when they are shown and support it. */
   const forwardSearch = useCallback(
     async (location: SourceLocation) => {
       // Unmount the previous boxes so a repeated search restarts the fade.
-      if (syncLive) {
-        setLiveHighlights([]);
-        setLiveHighlights((await liveRef.current?.forwardSearch(location)) ?? []);
-      } else {
-        setHighlights([]);
-        setHighlights((await api.forwardSearch(projectId, location)).rects);
-      }
+      setHighlights([]);
+      setHighlights((await api.forwardSearch(projectId, location)).rects);
     },
-    [projectId, syncLive],
+    [projectId],
   );
 
   const showInPdf = useCallback(async () => {
@@ -388,20 +307,18 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
   }, [document, forwardSearch]);
 
   const inverseSearch = useCallback(
-    async (point: PdfPoint, onLive: boolean) => {
-      const location = onLive
-        ? ((await liveRef.current?.inverseSearch(point)) ?? null)
-        : (await api.inverseSearch(projectId, point)).location;
+    async (point: PdfPoint) => {
+      const { location } = await api.inverseSearch(projectId, point);
       if (location !== null) await openFile(location.file, location.line);
     },
     [openFile, projectId],
   );
 
-  /** Inverse search from the reading line of the shown pages. */
+  /** Inverse search from the reading line of the PDF. */
   const showInSource = useCallback(async () => {
-    const point = (syncLive ? liveRef.current : pdfRef.current)?.readingPoint() ?? null;
-    if (point !== null) await inverseSearch(point, syncLive);
-  }, [inverseSearch, syncLive]);
+    const point = pdfRef.current?.readingPoint() ?? null;
+    if (point !== null) await inverseSearch(point);
+  }, [inverseSearch]);
 
   const selectDiagnostic = useCallback(
     (diagnostic: Diagnostic) => {
@@ -512,29 +429,10 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
 
   const hasPdf = pdfVersion > 0;
   const pdfUrl = hasPdf ? api.pdfUrl(projectId, pdfVersion) : null;
-  /** SyncTeX works on what is shown: the live pages (if they support it) or the PDF. */
-  const canSync = syncLive || (hasPdf && !showLive);
+  const canSync = hasPdf;
   const canShowInPdf = document?.kind === 'text' && canSync;
   const canShowInSource = canSync && layout.view !== 'editor';
 
-  /**
-   * Live preview on or off. Each side starts from what the other showed: the
-   * live pane opens on the PDF's page with its pages standing in until live
-   * pages arrive; the PDF opens on the live pane's page and, if the source
-   * changed since it was compiled, compiles at once.
-   */
-  const setLive = (on: boolean) => {
-    if (on) {
-      setLiveSeed(pdfUrl === null ? null : { url: pdfUrl, page: Math.max(1, pdfView.page) });
-      setLiveView(null);
-    } else {
-      pdfPageAfterLive.current = liveRef.current?.currentPage() ?? null;
-      if (preferences.compileOnLiveOff && editedSinceCompile.current) {
-        void compile('full').catch(report);
-      }
-    }
-    void updateSettings({ livePreview: on }).catch(report);
-  };
   const downloadPdf = () => {
     if (pdfUrl === null) return;
     const link = window.document.createElement('a');
@@ -686,15 +584,7 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
         projectSettings={
           <ProjectSettingsSection
             settings={project.settings}
-            liveEngine={liveEngine && engineName(liveEngine)}
-            maxSnapshots={maxSnapshots}
-            onChange={(settings) => {
-              if (settings.livePreview !== undefined && settings.livePreview !== showLive) {
-                setLive(settings.livePreview);
-              } else {
-                void updateSettings(settings).catch(report);
-              }
-            }}
+            onChange={(settings) => void updateSettings(settings).catch(report)}
           />
         }
       />
@@ -863,18 +753,11 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
                 compileSettings={
                   <CompileSettings
                     settings={project.settings}
-                    livePreviewOn={showLive}
                     autoCompileDelay={preferences.autoCompileDelay}
                     onChange={(settings) => {
-                      const images =
-                        settings.draftImages !== undefined || settings.reuseImages !== undefined;
                       void updateSettings(settings)
-                        .then(() => {
-                          // Show the change: a new live session, or a new PDF.
-                          if (!images) return;
-                          if (showLive) setLiveAttempt((attempt) => attempt + 1);
-                          else void compile().catch(report);
-                        })
+                        // Show the change in a new PDF.
+                        .then(() => (settings.draftImages === undefined ? undefined : compile()))
                         .catch(report);
                     }}
                   />
@@ -884,53 +767,16 @@ export function Workspace({ projectId }: { readonly projectId: ProjectId }) {
                 onToggleLogs={() => updateLayout({ logs: !layout.logs })}
                 downloadUrl={pdfUrl}
                 downloadName={`${project.name}.pdf`}
-                live={{
-                  engine: liveEngine && engineName(liveEngine),
-                  on: showLive,
-                  onToggle: () => setLive(!showLive),
-                  connection: showLive ? (liveView?.connection ?? { state: 'connecting' }) : null,
-                  onRetry: () => setLiveAttempt((attempt) => attempt + 1),
-                }}
-                view={
-                  showLive
-                    ? {
-                        page: liveView?.page ?? 0,
-                        pages: liveView?.pages ?? 0,
-                        zoom: liveView?.zoom ?? null,
-                      }
-                    : pdfView
-                }
-                onGoToPage={(page) => (showLive ? liveRef.current : pdfRef.current)?.goToPage(page)}
+                view={pdfView}
+                onGoToPage={(page) => pdfRef.current?.goToPage(page)}
                 onZoom={(zoom) => updateLayout({ zoom })}
               />
-              {showLive && liveEngine && (
-                <div className="output-view">
-                  <LivePreviewPane
-                    key={liveAttempt}
-                    projectId={projectId}
-                    channel={liveChannel}
-                    onReady={sendOpenDocumentToLive}
-                    seed={liveSeed ?? (pdfUrl === null ? null : { url: pdfUrl, page: 1 })}
-                    zoom={layout.zoom}
-                    onZoom={(zoom) => updateLayout({ zoom })}
-                    onViewChange={setLiveView}
-                    ref={liveRef}
-                    highlights={liveHighlights}
-                    onInverseSearch={
-                      liveSynctex
-                        ? (point) => void inverseSearch(point, true).catch(report)
-                        : undefined
-                    }
-                  />
-                </div>
-              )}
-              {/* Stays mounted while live preview is on, so the PDF comes back at once. */}
-              <div className="output-view" hidden={showLive}>
+              <div className="output-view">
                 <PdfViewer
                   ref={pdfRef}
                   url={pdfUrl}
                   highlights={highlights}
-                  onInverseSearch={(point) => void inverseSearch(point, false).catch(report)}
+                  onInverseSearch={(point) => void inverseSearch(point).catch(report)}
                   zoom={layout.zoom}
                   onViewChange={setPdfView}
                   onZoom={(zoom) => updateLayout({ zoom })}

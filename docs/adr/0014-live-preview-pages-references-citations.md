@@ -1,6 +1,6 @@
 # 0014. Live preview: references and citations
 
-- Status: Accepted
+- Status: Superseded by 0017
 - Date: 2026-11-14
 - Refines: ADR 0012
 

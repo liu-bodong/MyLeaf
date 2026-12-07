@@ -1,6 +1,6 @@
 # 0012. Live preview with a patched TeXpresso
 
-- Status: Accepted
+- Status: Superseded by 0017
 - Date: 2026-11-14
 - Refines: ADR 0006 (L3)
 

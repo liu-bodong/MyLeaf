@@ -1,5 +1,8 @@
 # Spike: live preview with pdfLaTeX
 
+Superseded by ADR 0017: MyLeaf compiles with InstanTeX and has no live
+preview engine any more; the code described here was removed.
+
 Status: level 2 done; level 3 in progress (owner approved on 2026-11-15).
 pdfTeX builds from source with pass-through stream hooks (finding 5); the
 level 2 engine (finding 6) runs live preview with

@@ -12,11 +12,9 @@ interface DiagnosticsProps {
 
 const SEVERITY_ORDER = { error: 0, warning: 1, info: 2 } as const;
 
-const PREAMBLE_LABELS: Record<CompileResult['preamble'], string | null> = {
-  reused: 'preamble cached',
-  building: 'caching preamble for next compile',
-  unavailable: 'preamble not cached',
-  disabled: null,
+const COMPILER_NAMES: Record<CompileResult['compiler'], string> = {
+  instantex: 'InstanTeX',
+  latexmk: 'pdfLaTeX',
 };
 
 /** Compile messages under the PDF; collapses to a one-line summary. */
@@ -45,9 +43,11 @@ export function Diagnostics({ result, onSelect, open, onToggle }: DiagnosticsPro
           <span className="summary">
             {count('error')} errors · {count('warning')} warnings · {count('info')} boxes ·{' '}
             {result.durationMs} ms
-            {PREAMBLE_LABELS[result.preamble] !== null && (
-              <span data-testid="preamble-status"> · {PREAMBLE_LABELS[result.preamble]}</span>
-            )}
+            <span data-testid="compiler">
+              {' '}
+              · {COMPILER_NAMES[result.compiler]}
+              {result.fallbackReason !== null && ` (${result.fallbackReason})`}
+            </span>
           </span>
         </button>
         {open && (

@@ -30,14 +30,8 @@ export default defineConfig({
       env: {
         PORT: String(API_PORT),
         MYLEAF_DATA_DIR: dataDir,
-        // Live preview tests run when the patched TeXpresso is available, or the
-        // patched pdfTeX with MYLEAF_LIVE_ENGINE=pdftex.
-        ...Object.fromEntries(
-          ['MYLEAF_TEXPRESSO', 'MYLEAF_LIVE_ENGINE', 'MYLEAF_PDFTEX'].flatMap((name) => {
-            const value = process.env[name];
-            return value ? [[name, value]] : [];
-          }),
-        ),
+        // InstanTeX: vendor/instantex's build, or the binary MYLEAF_INSTANTEX names.
+        ...(process.env.MYLEAF_INSTANTEX ? { MYLEAF_INSTANTEX: process.env.MYLEAF_INSTANTEX } : {}),
       },
       url: `http://127.0.0.1:${API_PORT}/health`,
       reuseExistingServer: false,

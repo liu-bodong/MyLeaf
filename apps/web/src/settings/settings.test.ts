@@ -20,8 +20,6 @@ describe('parseSettings', () => {
       lineWrapping: false,
       highlightActiveLine: false,
       autoCompileDelay: 2500,
-      autoCompilePasses: 'full',
-      compileOnLiveOff: false,
     };
     expect(parseSettings(JSON.stringify(saved))).toEqual(saved);
   });
@@ -44,10 +42,6 @@ describe('parseSettings', () => {
     expect(parsed.editorFontSize).toBe(FONT_SIZE_MAX);
     expect(parsed.editorLineHeight).toBe(LINE_HEIGHT_MIN);
     expect(parsed.autoCompileDelay).toBe(AUTO_COMPILE_DELAY_MAX);
-  });
-
-  it('ignores unknown auto-compile passes', () => {
-    expect(parseSettings('{"autoCompilePasses":"triple"}').autoCompilePasses).toBe('single');
   });
 });
 

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectId } from '@myleaf/doc-model';
@@ -38,5 +38,24 @@ describe('FileSystemProjectStore', () => {
     });
     const second = await FileSystemProjectStore.open(root);
     expect(await second.getProject(project.id)).toEqual(project);
+  });
+
+  it('drops settings of earlier versions and fills in missing ones', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'myleaf-store-'));
+    roots.push(root);
+    const store = await FileSystemProjectStore.open(root);
+    const project = await store.createProject({
+      name: 'Old',
+      rootFile: parseProjectPath('main.tex'),
+      files: [],
+    });
+    const metadata = join(root, project.id, 'project.json');
+    const stored = JSON.parse(await readFile(metadata, 'utf8')) as Record<string, unknown>;
+    stored.settings = { autoCompile: true, precompilePreamble: false, liveSnapshots: 8 };
+    await writeFile(metadata, JSON.stringify(stored));
+    expect((await store.getProject(project.id))?.settings).toEqual({
+      autoCompile: true,
+      draftImages: false,
+    });
   });
 });

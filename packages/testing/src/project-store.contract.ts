@@ -67,25 +67,11 @@ export function describeProjectStoreContract(
           files: [],
           settings: { autoCompile: true },
         });
-        expect(project.settings).toEqual({
-          autoCompile: true,
-          precompilePreamble: true,
-          livePreview: false,
-          liveSnapshots: null,
-          reuseImages: true,
-          draftImages: false,
-        });
+        expect(project.settings).toEqual({ autoCompile: true, draftImages: false });
         const updated = await store.updateProject(project.id, {
-          settings: { precompilePreamble: false },
+          settings: { draftImages: true },
         });
-        expect(updated.settings).toEqual({
-          autoCompile: true,
-          precompilePreamble: false,
-          livePreview: false,
-          liveSnapshots: null,
-          reuseImages: true,
-          draftImages: false,
-        });
+        expect(updated.settings).toEqual({ autoCompile: true, draftImages: true });
         expect((await store.getProject(project.id))?.settings).toEqual(updated.settings);
       });
 
