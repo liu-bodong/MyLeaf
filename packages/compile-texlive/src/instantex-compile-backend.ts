@@ -45,10 +45,11 @@ export interface InstantexCompileBackendOptions {
   readonly fallback: CompileBackend;
   /** InstanTeX's cache of formats and preamble snapshots. Default: `<workRoot>/.instantex`. */
   readonly cacheDir?: string;
-  /** Maximum duration of one InstanTeX, BibTeX or Biber run. Default: 60 s. */
+  /** Maximum duration of one InstanTeX, BibTeX, Biber or makeindex run. Default: 60 s. */
   readonly timeoutMs?: number;
   readonly bibtexCommand?: string;
   readonly biberCommand?: string;
+  readonly makeindexCommand?: string;
   readonly synctexCommand?: string;
   readonly kpsewhichCommand?: string;
 }
@@ -77,6 +78,8 @@ interface BuildState {
   readonly files: readonly ProjectPath[];
   /** What the bibliography was last made from (`bibliographyInputs`), or null. */
   readonly bibliography: string | null;
+  /** What the index, glossaries and nomenclature were last made from (`indexRuns`), or null. */
+  readonly indexes?: string | null;
 }
 
 type Attempt =
@@ -90,7 +93,8 @@ type Attempt =
  * document's state taken during each run, so a run after an edit resumes
  * from just before the edit and reports a preview of the edited pages before
  * it ends (`CompileOptions.onPreview`). It runs once per compile, plus BibTeX
- * or Biber when the citations or `.bib` files change, plus reruns LaTeX asks
+ * or Biber when the citations or `.bib` files change, makeindex when the
+ * index, glossary or nomenclature entries change, plus reruns LaTeX asks
  * for. A compile whose `signal` is aborted stops after its preview. The
  * process stops after 10 minutes without a compile. Workspace per project:
  *
@@ -123,6 +127,7 @@ export class InstantexCompileBackend implements CompileBackend {
   readonly #timeoutMs: number;
   readonly #bibtex: string;
   readonly #biber: string;
+  readonly #makeindex: string;
   readonly #synctex: string;
   readonly #kpsewhich: string;
   readonly #queues = new SerialQueues<ProjectId>();
@@ -140,6 +145,7 @@ export class InstantexCompileBackend implements CompileBackend {
     this.#timeoutMs = options.timeoutMs ?? 60_000;
     this.#bibtex = options.bibtexCommand ?? 'bibtex';
     this.#biber = options.biberCommand ?? 'biber';
+    this.#makeindex = options.makeindexCommand ?? 'makeindex';
     this.#synctex = options.synctexCommand ?? 'synctex';
     this.#kpsewhich = options.kpsewhichCommand ?? 'kpsewhich';
   }
@@ -299,6 +305,7 @@ export class InstantexCompileBackend implements CompileBackend {
     const previous = await this.#readState(projectId);
     await syncDirectory(dir, request.files, previous?.files ?? []);
     let bibliography = previous?.jobName === jobName ? previous.bibliography : null;
+    let indexes = previous?.jobName === jobName ? (previous.indexes ?? null) : null;
     const save = (compiler: BuildState['compiler']) =>
       this.#writeState(projectId, {
         rootFile,
@@ -306,6 +313,7 @@ export class InstantexCompileBackend implements CompileBackend {
         compiler,
         files: request.files.map((file) => file.path),
         bibliography,
+        indexes,
       });
     await save(previous?.compiler ?? 'fallback');
     // InstanTeX writes no PDF when no page was shipped out: never show the last one.
@@ -338,17 +346,32 @@ export class InstantexCompileBackend implements CompileBackend {
       pageHashes = outcome.pageHashes;
       log = await this.#readText(join(dir, `${jobName}.log`));
       if (runs === MAX_RUNS || UNSUPPORTED.test(log)) break;
+      let changed = false;
       const inputs = await this.#bibliographyInputs(dir, jobName, request.files);
       if (inputs !== null && inputs.key !== bibliography) {
         bibliography = inputs.key;
         await save('instantex');
-        const before = await readOptional(join(dir, `${jobName}.bbl`));
-        await this.#run(inputs.tool === 'biber' ? this.#biber : this.#bibtex, [jobName], dir).catch(
-          () => undefined,
+        changed ||= await outputChanged(dir, [`${jobName}.bbl`], () =>
+          this.#run(inputs.tool === 'biber' ? this.#biber : this.#bibtex, [jobName], dir),
         );
-        const after = await readOptional(join(dir, `${jobName}.bbl`));
-        if (after !== null && (before === null || !Buffer.from(before).equals(after))) continue;
       }
+      const index = await indexRuns(dir, jobName);
+      if (index !== null && index.key !== indexes) {
+        indexes = index.key;
+        await save('instantex');
+        changed ||= await outputChanged(
+          dir,
+          index.runs.map((run) => run.output),
+          async () => {
+            // Index styles come from the TeX distribution (nomencl.ist), which
+            // `openin_any=p` keeps makeindex from reading; `r` still refuses dot files.
+            for (const run of index.runs) {
+              await this.#run(this.#makeindex, run.args, dir, { openin_any: 'r' });
+            }
+          },
+        );
+      }
+      if (changed) continue;
       if (!RERUN.test(log)) break;
     }
 
@@ -413,10 +436,15 @@ export class InstantexCompileBackend implements CompileBackend {
     return inputs;
   }
 
-  #run(command: string, args: readonly string[], dir: string): Promise<ProcessResult> {
+  #run(
+    command: string,
+    args: readonly string[],
+    dir: string,
+    env: NodeJS.ProcessEnv = {},
+  ): Promise<ProcessResult> {
     return runProcess(command, args, {
       cwd: dir,
-      env: { ...texEnv(dir), INSTANTEX_CACHE: this.#cacheDir },
+      env: { ...texEnv(dir), INSTANTEX_CACHE: this.#cacheDir, ...env },
       timeoutMs: this.#timeoutMs,
     });
   }
@@ -452,6 +480,84 @@ export class InstantexCompileBackend implements CompileBackend {
   #stateFile(projectId: ProjectId): string {
     return join(this.#projectDir(projectId), STATE_FILE);
   }
+}
+
+/**
+ * Runs `work` (a tool that writes the files `outputs`, such as BibTeX) and
+ * tells whether any of them changed, so LaTeX must run again. A failed tool
+ * leaves its log for the document's next run to report.
+ */
+async function outputChanged(
+  dir: string,
+  outputs: readonly string[],
+  work: () => Promise<unknown>,
+): Promise<boolean> {
+  const read = () => Promise.all(outputs.map((name) => readOptional(join(dir, name))));
+  const before = await read();
+  await work().catch(() => undefined);
+  const after = await read();
+  return after.some((data, i) => {
+    const old = before[i];
+    return data !== null && (old === null || old === undefined || !Buffer.from(old).equals(data));
+  });
+}
+
+/** A name makeindex may be given: no directories, as the document wrote it in the `.aux` file. */
+const PLAIN_NAME = /^[\w.-]+$/;
+
+/**
+ * The makeindex runs a document needs, as latexmk and makeglossaries run
+ * them, and a key of what they read; null when there are none:
+ * - its index (`\makeindex`): `job.idx` into `job.ind`;
+ * - each glossary of the glossaries package that uses makeindex (the
+ *   `.aux` file names them with `\@newglossary` and the style with
+ *   `\@istfilename`); glossaries sorted by xindy are not made;
+ * - its nomenclature (nomencl): `job.nlo` into `job.nls`.
+ */
+async function indexRuns(
+  dir: string,
+  jobName: string,
+): Promise<{ key: string; runs: { args: string[]; output: string }[] } | null> {
+  const runs: { args: string[]; input: string; output: string }[] = [];
+  const has = async (name: string) => (await readOptional(join(dir, name))) !== null;
+  const idx = `${jobName}.idx`;
+  if (await has(idx))
+    runs.push({ args: ['-o', `${jobName}.ind`, idx], input: idx, output: `${jobName}.ind` });
+  const aux = await readOptional(join(dir, `${jobName}.aux`));
+  const text = aux === null ? '' : new TextDecoder().decode(aux);
+  const ist = /^\\@istfilename\{([^}]*)\}/m.exec(text)?.[1];
+  if (ist !== undefined && ist.endsWith('.ist') && PLAIN_NAME.test(ist)) {
+    const order = /^\\@glsorder\{letter\}/m.test(text) ? ['-l'] : [];
+    for (const [, log, out, input] of text.matchAll(
+      /^\\@newglossary\{[^}]*\}\{([^}]*)\}\{([^}]*)\}\{([^}]*)\}/gm,
+    )) {
+      const [logName, outName, inName] = [log, out, input].map((ext) => `${jobName}.${ext ?? ''}`);
+      if (![logName, outName, inName].every((name) => PLAIN_NAME.test(name!))) continue;
+      if (!(await has(inName!))) continue;
+      runs.push({
+        args: [...order, '-s', ist, '-t', logName!, '-o', outName!, inName!],
+        input: inName!,
+        output: outName!,
+      });
+    }
+  }
+  const nlo = `${jobName}.nlo`;
+  if (await has(nlo)) {
+    runs.push({
+      args: ['-s', 'nomencl.ist', '-o', `${jobName}.nls`, nlo],
+      input: nlo,
+      output: `${jobName}.nls`,
+    });
+  }
+  if (runs.length === 0) return null;
+  const hash = createHash('sha256');
+  for (const run of runs) {
+    hash.update(`${run.args.join(' ')}\n`);
+    hash.update((await readOptional(join(dir, run.input))) ?? new Uint8Array());
+  }
+  if (ist !== undefined && PLAIN_NAME.test(ist))
+    hash.update((await readOptional(join(dir, ist))) ?? new Uint8Array());
+  return { key: `makeindex:${hash.digest('hex')}`, runs };
 }
 
 function inProject(diagnostic: Diagnostic): boolean {

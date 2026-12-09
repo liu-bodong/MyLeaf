@@ -51,6 +51,21 @@ interface BuildState {
 }
 
 /**
+ * latexmk rules for what it does not make by itself (it runs makeindex for
+ * `\makeindex`): glossaries and acronyms of the glossaries package, with
+ * makeglossaries, and nomencl's nomenclature, whose style comes from the TeX
+ * distribution (`openin_any=p` would keep makeindex from reading it).
+ * InstanTeX's backend makes the same (`indexRuns`).
+ */
+const INDEX_RULES = [
+  "add_cus_dep('glo', 'gls', 0, 'myleaf_glossaries');",
+  "add_cus_dep('acn', 'acr', 0, 'myleaf_glossaries');",
+  "add_cus_dep('nlo', 'nls', 0, 'myleaf_nomencl');",
+  "sub myleaf_glossaries { my ($base, $path) = fileparse($_[0]); return system('makeglossaries', '-d', $path, $base); }",
+  "sub myleaf_nomencl { local $ENV{openin_any} = 'r'; return system('makeindex', '-s', 'nomencl.ist', '-o', \"$_[0].nls\", \"$_[0].nlo\"); }",
+].join(' ');
+
+/**
  * CompileBackend running TeX Live's latexmk, with SyncTeX via the `synctex`
  * command-line tool: for documents InstanTeX cannot compile yet, and for
  * XeLaTeX and LuaLaTeX (ADR 0017). Workspace per project:
@@ -149,6 +164,8 @@ export class TexLiveCompileBackend implements CompileBackend {
         '-interaction=nonstopmode',
         '-file-line-error',
         '-no-shell-escape',
+        '-e',
+        INDEX_RULES,
         `-outdir=${outDir}`,
         request.rootFile,
       ],

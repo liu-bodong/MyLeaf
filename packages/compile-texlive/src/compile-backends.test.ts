@@ -68,6 +68,23 @@ Hello from the root file.
 \end{document}
 `;
 const CHAPTER = 'Text of chapter one.\n';
+/** A document with an index, a glossary, acronyms and a nomenclature. */
+const INDEXED = String.raw`\documentclass{article}
+\usepackage[acronym]{glossaries}
+\usepackage{nomencl}
+\usepackage{makeidx}
+\makeindex
+\makeglossaries
+\makenomenclature
+\newglossaryentry{tex}{name=TeX,description={a typesetting system}}
+\newacronym{pdf}{PDF}{portable document format}
+\begin{document}
+\gls{tex} and \gls{pdf}.\index{alpha}\nomenclature{$c$}{speed of light}
+\printglossaries
+\printnomenclature
+\printindex
+\end{document}
+`;
 
 interface Setup {
   readonly name: string;
@@ -228,6 +245,17 @@ describe.each(SETUPS)('$name', ({ available, create, srcDir }) => {
       ]),
     );
     expect(result.status).toBe('timeout');
+  });
+
+  it('makes the index, glossaries and nomenclature', async () => {
+    const result = await backend.compile(request([file('main.tex', INDEXED)]));
+
+    expect(result).toMatchObject({ status: 'success', hasPdf: true });
+    // LaTeX reads each file that makeindex wrote, and says so when one is missing.
+    for (const made of ['main.ind', 'main.gls', 'main.acr', 'main.nls']) {
+      expect(result.log).toContain(made);
+      expect(result.log).not.toContain(`No file ${made}`);
+    }
   });
 
   it('reports the labels and citations of the latest compile', async () => {
@@ -486,6 +514,22 @@ Figure: \includegraphics{${name}}
       request([file('main.tex', MAIN), file('chapters/one.tex', CHAPTER)], { engine: 'lualatex' }),
     );
     expect(result).toMatchObject({ compiler: 'latexmk', fallbackReason: null });
+  });
+
+  it('runs makeindex again only when the index entries change', async () => {
+    const projectId = ProjectId('makeindex-reruns');
+    const compile = (content: string) =>
+      backend.compile(request([file('main.tex', content)], { projectId }));
+    const ind = join(workRoot, projectId, 'instantex', 'main.ind');
+
+    expect((await compile(INDEXED)).compiler).toBe('instantex');
+    expect(await readFile(ind, 'utf8')).toContain('alpha');
+    const indTime = (await stat(ind)).mtimeMs;
+    await compile(`${INDEXED}%`);
+    expect((await stat(ind)).mtimeMs).toBe(indTime);
+
+    await compile(INDEXED.replace('\\index{alpha}', '\\index{beta}'));
+    expect(await readFile(ind, 'utf8')).toContain('beta');
   });
 
   it('runs BibTeX again only when the citations or .bib files change', async () => {
