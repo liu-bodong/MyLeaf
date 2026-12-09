@@ -9,13 +9,14 @@ runs:
     - name: Install TeX Live
       # fonts-recommended provides Times and the other PostScript fonts
       # (documents InstanTeX hands to latexmk); latex-extra provides BibTeX
-      # styles such as plainnat.
+      # styles such as plainnat, glossaries and nomencl; plain-generic
+      # provides tracklang, which glossaries needs.
       shell: bash
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
           texlive-latex-base texlive-latex-recommended texlive-latex-extra \
-          texlive-fonts-recommended latexmk
+          texlive-fonts-recommended texlive-plain-generic latexmk
     # The runner image (e.g. ubuntu24) is in the key, as the binary links
     # against its C library. Bump v1 to force a rebuild.
     - name: Read runner image

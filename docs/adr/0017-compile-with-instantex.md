@@ -34,8 +34,10 @@ and its own bugs.
 ## Decision
 
 1. **InstanTeX compiles** (`InstantexCompileBackend`): one run per compile,
-   BibTeX or Biber when the citations or `.bib` files change, and the reruns
-   LaTeX asks for. It runs with `--file-line-error`, `--synctex` and
+   BibTeX or Biber when the citations or `.bib` files change, makeindex
+   when the index, glossary (glossaries package) or nomenclature (nomencl)
+   entries change, and the reruns LaTeX asks for. latexmk makes glossaries
+   and nomenclatures too, with the same rules passed with `-e`. It runs with `--file-line-error`, `--synctex` and
    unwrapped logs. Documents may read and write only inside their workspace
    (`openin_any`/`openout_any`, ADR 0010), and `\write18` runs as pdflatex
    runs it by default: only TeX Live's `shell_escape_commands` (such as
